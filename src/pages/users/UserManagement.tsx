@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { tursoClient as db } from '../../lib/turso-client';
 import {
@@ -27,9 +27,8 @@ import {
     SelectValue,
 } from '../../components/ui/select';
 import { useToast } from '../../components/ui/use-toast';
-import { Loader2, Pencil, Upload } from 'lucide-react';
-import { Eye, EyeOff } from 'lucide-react';
-import { showAlert } from '../../utils/sweetAlert';
+import { Loader2, Pencil } from 'lucide-react';
+import { CloudinaryUpload } from '../../components/ui/CloudinaryUpload';
 import type { User } from '../../types';
 
 export default function UserManagement() {
@@ -162,8 +161,6 @@ function UserEditDialog({ open, onOpenChange, user, onSave, isSaving }: {
     const [fullName, setFullName] = useState('');
     const [role, setRole] = useState('');
     const [signatureUrl, setSignatureUrl] = useState('');
-    const [isUploading, setIsUploading] = useState(false);
-    const fileInputRef = useRef<HTMLInputElement>(null);
 
     // Reset form when user changes
     useEffect(() => {
@@ -172,30 +169,7 @@ function UserEditDialog({ open, onOpenChange, user, onSave, isSaving }: {
             setRole(user.role);
             setSignatureUrl(user.signature_url || '');
         }
-    }, [user?.id]); // Only re-run when user ID changes
-
-    const handleFileUpload = async (file: File) => {
-        if (!file) return;
-        setIsUploading(true);
-        try {
-            const fileExt = file.name.split('.').pop();
-            const fileName = `sig_${Date.now()}.${fileExt}`;
-            const { error: uploadError } = await db.storage
-                .from('raport-assets')
-                .upload(fileName, file);
-            if (uploadError) throw uploadError;
-
-            const { data: { publicUrl } } = db.storage
-                .from('raport-assets')
-                .getPublicUrl(fileName);
-
-            setSignatureUrl(publicUrl);
-        } catch (e: any) {
-            showAlert.error('Gagal', 'Gagal upload: ' + e.message);
-        } finally {
-            setIsUploading(false);
-        }
-    };
+    }, [user]);
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
@@ -221,33 +195,12 @@ function UserEditDialog({ open, onOpenChange, user, onSave, isSaving }: {
                     </div>
                     <div className="space-y-2">
                         <Label>Tanda Tangan</Label>
-                        <div className="flex items-center gap-4">
-                            {signatureUrl ? (
-                                <img src={signatureUrl} className="h-12 w-24 object-contain border rounded" />
-                            ) : (
-                                <div className="h-12 w-24 bg-gray-100 rounded border flex items-center justify-center text-xs text-gray-400">No Sig</div>
-                            )}
-                            <div className="flex-1">
-                                <input
-                                    type="file"
-                                    ref={fileInputRef}
-                                    className="hidden"
-                                    accept="image/*"
-                                    onChange={(e) => e.target.files?.[0] && handleFileUpload(e.target.files[0])}
-                                />
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    className="w-full"
-                                    disabled={isUploading}
-                                    onClick={() => fileInputRef.current?.click()}
-                                >
-                                    <Upload className="mr-2 h-4 w-4" />
-                                    {isUploading ? 'Uploading...' : 'Upload Baru'}
-                                </Button>
-                            </div>
-                        </div>
+                        <CloudinaryUpload
+                            value={signatureUrl}
+                            onChange={setSignatureUrl}
+                            label="Upload Tanda Tangan"
+                            placeholder="URL atau upload tanda tangan"
+                        />
                     </div>
                     <div className="space-y-2">
                         <Label>Role</Label>
@@ -258,6 +211,7 @@ function UserEditDialog({ open, onOpenChange, user, onSave, isSaving }: {
                             <SelectContent>
                                 <SelectItem value="viewer">Viewer (Wali Santri)</SelectItem>
                                 <SelectItem value="guru">Guru</SelectItem>
+                                <SelectItem value="pembimbing">Pembimbing Halaqah</SelectItem>
                                 <SelectItem value="admin">Admin</SelectItem>
                             </SelectContent>
                         </Select>
@@ -267,7 +221,7 @@ function UserEditDialog({ open, onOpenChange, user, onSave, isSaving }: {
                     <Button variant="outline" onClick={() => onOpenChange(false)}>Batal</Button>
                     <Button
                         onClick={() => onSave({ full_name: fullName, role, signature_url: signatureUrl })}
-                        disabled={isSaving || isUploading}
+                        disabled={isSaving}
                     >
                         {isSaving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                         Simpan

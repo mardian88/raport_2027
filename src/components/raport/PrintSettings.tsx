@@ -1,15 +1,25 @@
-import { useState, useRef } from 'react';
-import { Settings, X, Upload, Save, Palette, FileText, Image as ImageIcon } from 'lucide-react';
+import { useState, useRef, useEffect } from 'react';
+import { Settings, X, Upload, Save, Palette, FileText, Image as ImageIcon, Check, RotateCcw } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 import { tursoClient as db } from '../../lib/turso-client';
 import type { SettingsLembaga, User } from '../../types';
+import {
+    PRINT_THEME_PRESETS,
+    getPrintThemeStyles,
+    normalizePrintTheme,
+    parseHexColor,
+    resolveInitialPrintTheme,
+    saveStoredPrintTheme,
+    themeToHexColor,
+} from '../../utils/printTheme';
 
 interface PrintSettingsProps {
     settings: SettingsLembaga;
     teacher?: User | null;
+    theme?: string;
     onSettingsChange: () => void;
     onThemeChange: (theme: string) => void;
     onSizeChange: (size: 'A4' | 'F4') => void;
@@ -24,6 +34,7 @@ interface PrintSettingsProps {
 export function PrintSettings({
     settings,
     teacher,
+    theme: themeProp,
     onSettingsChange,
     onThemeChange,
     onSizeChange,
@@ -35,9 +46,22 @@ export function PrintSettings({
     setBreakBeforeUAS
 }: PrintSettingsProps) {
     const [isOpen, setIsOpen] = useState(false);
-    const [theme, setTheme] = useState('black');
+    const [internalTheme, setInternalTheme] = useState(() => resolveInitialPrintTheme(settings.print_theme));
     const [size, setSize] = useState<'A4' | 'F4'>('A4');
     const [isUploading, setIsUploading] = useState(false);
+
+    const activeTheme = normalizePrintTheme(themeProp ?? internalTheme);
+    const savedDefaultTheme = normalizePrintTheme(settings.print_theme);
+    const isAlreadyDefault = activeTheme === savedDefaultTheme;
+    const previewStyles = getPrintThemeStyles(activeTheme);
+
+    const [hexInput, setHexInput] = useState(() => themeToHexColor(activeTheme).toUpperCase());
+    const [isSavingTheme, setIsSavingTheme] = useState(false);
+    const [themeFeedback, setThemeFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+    useEffect(() => {
+        setHexInput(themeToHexColor(activeTheme).toUpperCase());
+    }, [activeTheme]);
 
     // Form states for quick edit
     const [namaLembaga, setNamaLembaga] = useState(settings.nama_lembaga);
@@ -50,8 +74,55 @@ export function PrintSettings({
     const teacherSigInputRef = useRef<HTMLInputElement>(null);
 
     const handleThemeChange = (t: string) => {
-        setTheme(t);
-        onThemeChange(t);
+        const normalized = normalizePrintTheme(t);
+        setInternalTheme(normalized);
+        setThemeFeedback(null);
+        onThemeChange(normalized);
+    };
+
+    const handleHexTextChange = (raw: string) => {
+        setHexInput(raw.toUpperCase());
+        const parsed = parseHexColor(raw);
+        if (parsed) {
+            handleThemeChange(parsed);
+        }
+    };
+
+    const handleHexBlur = () => {
+        const parsed = parseHexColor(hexInput);
+        if (!parsed) {
+            setHexInput(themeToHexColor(activeTheme).toUpperCase());
+        } else {
+            setHexInput(parsed.toUpperCase());
+        }
+    };
+
+    const handleSaveDefaultTheme = async () => {
+        if (!settings.id) return;
+        setIsSavingTheme(true);
+        setThemeFeedback(null);
+        try {
+            const { error } = await db
+                .from('settings_lembaga')
+                .update({ print_theme: activeTheme })
+                .eq('id', settings.id);
+
+            if (error) throw error;
+            saveStoredPrintTheme(activeTheme);
+            onSettingsChange();
+            setThemeFeedback({
+                type: 'success',
+                message: 'Warna tema default berhasil ditetapkan untuk semua cetakan raport.'
+            });
+        } catch (e: unknown) {
+            const message = e instanceof Error ? e.message : 'Terjadi kesalahan saat menyimpan';
+            setThemeFeedback({
+                type: 'error',
+                message: `Gagal menetapkan warna: ${message}`
+            });
+        } finally {
+            setIsSavingTheme(false);
+        }
     };
 
     const handleSizeChange = (s: 'A4' | 'F4') => {
@@ -170,17 +241,114 @@ export function PrintSettings({
                         </CardTitle>
                     </CardHeader>
                     <CardContent className="space-y-4">
-                        <div>
-                            <Label className="text-xs mb-2 block">Warna Tema</Label>
-                            <div className="flex gap-2">
-                                {['black', 'blue', 'green', 'red'].map(c => (
+                        <div className="space-y-3">
+                            <div className="flex items-center justify-between">
+                                <Label className="text-xs font-semibold">Warna Tema</Label>
+                                {activeTheme !== 'black' && (
                                     <button
-                                        key={c}
-                                        className={`w-8 h-8 rounded-full border-2 ${theme === c ? 'border-gray-900 scale-110' : 'border-transparent'}`}
-                                        style={{ backgroundColor: c }}
-                                        onClick={() => handleThemeChange(c)}
+                                        type="button"
+                                        onClick={() => handleThemeChange('black')}
+                                        className="text-[11px] text-gray-500 hover:text-gray-800 inline-flex items-center gap-1"
+                                        title="Kembali ke Hitam Standar (Hemat Tinta)"
+                                    >
+                                        <RotateCcw className="h-3 w-3" /> Reset Standar
+                                    </button>
+                                )}
+                            </div>
+
+                            {/* Preset Pilihan Cepat */}
+                            <div className="flex flex-wrap gap-2">
+                                {PRINT_THEME_PRESETS.map(preset => {
+                                    const isSelected = activeTheme === preset.value;
+                                    return (
+                                        <button
+                                            key={preset.value}
+                                            type="button"
+                                            title={preset.label}
+                                            aria-label={preset.label}
+                                            className={`w-7 h-7 rounded-full border-2 flex items-center justify-center transition-transform ${
+                                                isSelected ? 'border-gray-900 ring-2 ring-offset-1 ring-gray-400 scale-110' : 'border-gray-200 hover:scale-105'
+                                            }`}
+                                            style={{ backgroundColor: preset.swatch }}
+                                            onClick={() => handleThemeChange(preset.value)}
+                                        >
+                                            {isSelected && <Check className="h-3.5 w-3.5 text-white drop-shadow" />}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+
+                            {/* Color Picker & Input Hex Custom */}
+                            <div className="space-y-1.5">
+                                <Label className="text-[11px] text-gray-600 block">Pilih Warna Custom (Color Picker / Hex)</Label>
+                                <div className="flex items-center gap-2">
+                                    <input
+                                        type="color"
+                                        value={themeToHexColor(activeTheme)}
+                                        onChange={(e) => handleThemeChange(e.target.value)}
+                                        aria-label="Pilih warna custom"
+                                        className="h-9 w-11 p-0.5 border border-gray-300 rounded cursor-pointer bg-white shrink-0"
                                     />
-                                ))}
+                                    <Input
+                                        value={hexInput}
+                                        onChange={(e) => handleHexTextChange(e.target.value)}
+                                        onBlur={handleHexBlur}
+                                        placeholder="#047857"
+                                        maxLength={7}
+                                        className="h-9 font-mono text-xs uppercase"
+                                    />
+                                </div>
+                            </div>
+
+                            {/* Preview Singkat Warna Kop & Header Tabel */}
+                            <div className="rounded-md border border-gray-200 p-2 bg-gray-50/70 space-y-1.5">
+                                <div
+                                    className="text-[11px] font-bold border-b pb-1 flex items-center justify-between"
+                                    style={{ borderColor: previewStyles.borderColor, color: previewStyles.kopTitleColor }}
+                                >
+                                    <span>Preview Garis & Judul</span>
+                                    <span className="text-[10px] font-normal text-gray-500">
+                                        {previewStyles.isStandardBlack ? 'Hemat Tinta' : previewStyles.hexColor.toUpperCase()}
+                                    </span>
+                                </div>
+                                <div
+                                    className="text-[11px] font-semibold px-2 py-1 rounded border border-gray-300"
+                                    style={previewStyles.tableHeaderStyle}
+                                >
+                                    Header Tabel Raport
+                                </div>
+                            </div>
+
+                            {/* Tetapkan Warna Default ke Database */}
+                            <div className="space-y-1.5">
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={isAlreadyDefault ? 'outline' : 'default'}
+                                    className="w-full"
+                                    disabled={isSavingTheme || isAlreadyDefault}
+                                    onClick={handleSaveDefaultTheme}
+                                >
+                                    {isSavingTheme ? (
+                                        'Menyimpan...'
+                                    ) : isAlreadyDefault ? (
+                                        <>
+                                            <Check className="mr-1.5 h-3.5 w-3.5 text-emerald-600" /> Tersimpan sebagai Default
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Save className="mr-1.5 h-3.5 w-3.5" /> Tetapkan sebagai Default
+                                        </>
+                                    )}
+                                </Button>
+                                <p className="text-[10px] text-gray-500 leading-relaxed">
+                                    Warna langsung tampil di preview. Klik <strong>Tetapkan sebagai Default</strong> agar otomatis dipakai di cetak raport berikutnya.
+                                </p>
+                                {themeFeedback && (
+                                    <p className={`text-[11px] font-medium ${themeFeedback.type === 'success' ? 'text-emerald-700' : 'text-red-600'}`}>
+                                        {themeFeedback.message}
+                                    </p>
+                                )}
                             </div>
                         </div>
                         <div>

@@ -7,8 +7,19 @@ import { Button } from '../../components/ui/button';
 import { Download, ArrowUpDown, ArrowUp, ArrowDown, ExternalLink, FileSpreadsheet, Filter } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
-import type { Halaqah, Semester, TeacherAssignment } from '../../types';
-import { formatScore, calculateFinalScore } from '../../utils/grading';
+import type { Halaqah, Semester, TahsinMaster, TeacherAssignment } from '../../types';
+import {
+    formatScore,
+    calculateFinalScore,
+    calculateAverage,
+    calculateTahfidzAverage,
+    calculateKognitifScore,
+    filterKedisiplinanByShift,
+    resolveActiveTahsinItems,
+    resolveHalaqahKognitifConfig,
+    getPredikat,
+    DEFAULT_WEIGHTS,
+} from '../../utils/grading';
 import { useToast } from '../../components/ui/use-toast';
 import { EmptyState } from '../../components/raport/EmptyState';
 import { SkeletonTable } from '../../components/raport/Skeleton';
@@ -93,14 +104,22 @@ export default function LegerNilai() {
     const { data: settings } = useQuery({
         queryKey: ['settings'],
         queryFn: async () => {
-            const { data } = await db.from('settings_lembaga').select('*').single();
-            return data;
+            const { data } = await db.from('settings_lembaga').select('*').maybeSingle();
+            return data || null;
+        }
+    });
+
+    const { data: tahsinMasterList } = useQuery({
+        queryKey: ['tahsin_master_all'],
+        queryFn: async () => {
+            const { data } = await db.from('tahsin_master').select('*').order('urutan');
+            return (data || []) as TahsinMaster[];
         }
     });
 
     const { data: legerData, isLoading } = useQuery({
-        queryKey: ['leger', selectedHalaqahId, semesterData?.id, assignedHalaqahIds],
-        enabled: !!semesterData?.id,
+        queryKey: ['leger', selectedHalaqahId, semesterData?.id, assignedHalaqahIds, settings, tahsinMasterList],
+        enabled: !!semesterData?.id && settings !== undefined,
         queryFn: async () => {
             const { data: rc, error } = await db
                 .from('report_cards')
@@ -117,6 +136,14 @@ export default function LegerNilai() {
             // Fetch halaqah
             const halaqahIds = students?.map((s: any) => s.halaqah_id).filter(Boolean) || [];
             const { data: halaqahs } = await db.from('halaqah').select('*').in('id', halaqahIds);
+
+            const weights = settings
+                ? {
+                      bobot_akhlak: settings.bobot_akhlak,
+                      bobot_kedisiplinan: settings.bobot_kedisiplinan,
+                      bobot_kognitif: settings.bobot_kognitif,
+                  }
+                : DEFAULT_WEIGHTS;
 
             // Stitch them together
             const formattedData = rc
@@ -137,31 +164,68 @@ export default function LegerNilai() {
                     if (assignedHalaqahIds.length > 0) return assignedHalaqahIds.includes(student.halaqah_id);
                     return true;
                 })
-                .map((row: any): LegerRow => ({
-                    student_id: row.student_id,
-                    student_name: row.students?.nama || '-',
-                    nis: row.students?.nis || '-',
-                    halaqah_id: row.students?.halaqah_id || '',
-                    halaqah_name: row.students?.halaqah_data?.nama || '-',
-                    nilai_akhir_akhlak: row.nilai_akhir_akhlak || 0,
-                    nilai_akhir_kedisiplinan: row.nilai_akhir_kedisiplinan || 0,
-                    nilai_akhir_kognitif: row.nilai_akhir_kognitif || 0,
-                    // C-1 + C-2 FIX: weighted calculation (konsisten dengan RaportTemplate)
-                    nilai_akhir_total: calculateFinalScore(
-                        row.nilai_akhir_akhlak || 0,
-                        row.nilai_akhir_kedisiplinan || 0,
-                        row.nilai_akhir_kognitif || 0,
-                        settings ? {
-                            bobot_akhlak: settings.bobot_akhlak,
-                            bobot_kedisiplinan: settings.bobot_kedisiplinan,
-                            bobot_kognitif: settings.bobot_kognitif
-                        } : {
-                            bobot_akhlak: 1,
-                            bobot_kedisiplinan: 1,
-                            bobot_kognitif: 1
+                .map((row: any): LegerRow => {
+                    const student = row.students;
+                    const halaqah = student?.halaqah_data;
+                    const shift = halaqah?.shift || student?.shift;
+                    const kognitifConfig = resolveHalaqahKognitifConfig(halaqah, settings);
+
+                    const nilaiAkhlak = Object.keys(row.akhlak || {}).length > 0
+                        ? calculateAverage(row.akhlak)
+                        : (row.nilai_akhir_akhlak || 0);
+
+                    const cleanKed = filterKedisiplinanByShift(row.kedisiplinan || {}, shift);
+                    const nilaiKed = Object.keys(cleanKed).length > 0
+                        ? calculateAverage(cleanKed)
+                        : (row.nilai_akhir_kedisiplinan || 0);
+
+                    const tp = row.tahfidz_progress || [];
+                    const tahfidzAvg = tp.length > 0
+                        ? calculateTahfidzAverage(tp)
+                        : (row.kognitif?.Tahfidz ? calculateAverage(row.kognitif.Tahfidz) : 0);
+
+                    const tahsinScores = row.kognitif?.Tahsin || {};
+                    const activeTahsinItems = resolveActiveTahsinItems(halaqah, tahsinMasterList);
+                    const filteredTahsin: Record<string, number> = {};
+                    activeTahsinItems.forEach(item => {
+                        if (tahsinScores[item] !== undefined) {
+                            filteredTahsin[item] = tahsinScores[item];
                         }
-                    )
-                }));
+                    });
+                    const tahsinAvg = Object.keys(filteredTahsin).length > 0
+                        ? calculateAverage(filteredTahsin)
+                        : calculateAverage(tahsinScores);
+
+                    const hasRawKog =
+                        tp.length > 0 ||
+                        Object.keys(tahsinScores).length > 0 ||
+                        (row.uas_tulis || 0) > 0 ||
+                        (row.uas_lisan || 0) > 0;
+
+                    const nilaiKognitif = hasRawKog
+                        ? calculateKognitifScore(
+                              {
+                                  tahfidzScore: tahfidzAvg,
+                                  tahsinAvg,
+                                  uasTulis: row.uas_tulis || 0,
+                                  uasLisan: row.uas_lisan || 0,
+                              },
+                              { activeComponents: kognitifConfig }
+                          )
+                        : (row.nilai_akhir_kognitif || 0);
+
+                    return {
+                        student_id: row.student_id,
+                        student_name: student?.nama || '-',
+                        nis: student?.nis || '-',
+                        halaqah_id: student?.halaqah_id || '',
+                        halaqah_name: halaqah?.nama || '-',
+                        nilai_akhir_akhlak: nilaiAkhlak,
+                        nilai_akhir_kedisiplinan: nilaiKed,
+                        nilai_akhir_kognitif: nilaiKognitif,
+                        nilai_akhir_total: calculateFinalScore(nilaiAkhlak, nilaiKed, nilaiKognitif, weights),
+                    };
+                });
 
             return formattedData;
         }
@@ -181,14 +245,8 @@ export default function LegerNilai() {
             avgAkh,
             avgKed,
             avgKog,
-            // Distribusi grade
             distribution: (legerData || []).reduce((acc: Record<string, number>, r: any) => {
-                const grade = settings
-                    ? (r.nilai_akhir_total >= (settings.skala_penilaian?.A ?? 85) ? 'A'
-                        : r.nilai_akhir_total >= (settings.skala_penilaian?.B ?? 70) ? 'B'
-                        : r.nilai_akhir_total >= (settings.skala_penilaian?.C ?? 60) ? 'C'
-                        : 'D')
-                    : 'D';
+                const grade = getPredikat(r.nilai_akhir_total, settings?.skala_penilaian);
                 acc[grade] = (acc[grade] || 0) + 1;
                 return acc;
             }, {} as Record<string, number>)
@@ -263,13 +321,7 @@ export default function LegerNilai() {
             formatScore(row.nilai_akhir_kedisiplinan),
             formatScore(row.nilai_akhir_kognitif),
             formatScore(row.nilai_akhir_total),
-            settings ? (() => {
-                const scale = settings.skala_penilaian;
-                if (row.nilai_akhir_total >= (scale?.A ?? 85)) return 'A';
-                if (row.nilai_akhir_total >= (scale?.B ?? 70)) return 'B';
-                if (row.nilai_akhir_total >= (scale?.C ?? 60)) return 'C';
-                return 'D';
-            })() : '-'
+            getPredikat(row.nilai_akhir_total, settings?.skala_penilaian)
         ]);
 
         const csvContent = [
@@ -435,7 +487,7 @@ export default function LegerNilai() {
                                             {getSortIcon('nilai_akhir_total')}
                                         </div>
                                     </th>
-                                    <th className="px-4 py-3 font-semibold text-ink-700 text-center">Predikat</th>
+                                    <th className="px-4 py-3 font-semibold text-ink-700 text-center">Rincian Grafik</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-ink-100">

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
+import { Outlet, Link, useLocation, Navigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useQuery } from '@tanstack/react-query';
 import { tursoClient as db } from '../../lib/turso-client';
@@ -34,7 +34,6 @@ interface NavGroup {
 export default function Layout() {
     const { session, loading, signOut } = useAuth();
     const location = useLocation();
-    const navigate = useNavigate();
     const [mobileOpen, setMobileOpen] = useState(false);
 
     // Fetch user role
@@ -50,7 +49,7 @@ export default function Layout() {
                 .select('role')
                 .eq('id', session!.user!.id)
                 .single();
-            return data?.role as 'admin' | 'guru' | 'viewer';
+            return data?.role as 'admin' | 'guru' | 'viewer' | 'pembimbing';
         }
     });
 
@@ -66,13 +65,12 @@ export default function Layout() {
     }
 
     if (!session) {
-        navigate('/login');
-        return null;
+        return <Navigate to="/login" replace />;
     }
 
     // Grouped nav items based on role
     const getNavGroups = (): NavGroup[] => {
-        if (userRole === 'guru') {
+        if (userRole === 'guru' || userRole === 'pembimbing') {
             return [
                 {
                     title: 'Utama',
@@ -213,7 +211,7 @@ export default function Layout() {
             <div className="border-t border-slate-200/80 bg-slate-50/50 p-4">
                 <div className="mb-3 flex items-center gap-3 px-2">
                     <div className="relative flex h-9 w-9 items-center justify-center rounded-full bg-emerald-600 text-sm font-bold text-white shadow-xs">
-                        {session.user.email?.[0].toUpperCase()}
+                        {session.user?.email?.[0]?.toUpperCase() || 'U'}
                         <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500" />
                     </div>
                     <div className="min-w-0 flex-1">

@@ -1,28 +1,53 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { tursoClient as db } from '../../lib/turso-client';
 import type { SettingsLembaga } from '../../types';
 import { PrintSettings } from '../../components/raport/PrintSettings';
+import {
+    buildPrintCopyrightText,
+    buildPrintPageCss,
+    getPrintThemeStyles,
+    getStoredPrintTheme,
+    resolveInitialPrintTheme,
+    saveStoredPrintTheme,
+} from '../../utils/printTheme';
 
 export default function RaportPrintBlank() {
-    const [theme, setTheme] = useState('black');
+    const [theme, setTheme] = useState<string>(() => getStoredPrintTheme() ?? 'black');
+    const lastSyncedSettingsThemeRef = useRef<string | undefined>(undefined);
     const [size, setSize] = useState<'A4' | 'F4'>('A4');
     const [breakBeforeKognitif, setBreakBeforeKognitif] = useState(false);
     const [breakBeforeTahsin, setBreakBeforeTahsin] = useState(false);
     const [breakBeforeUAS, setBreakBeforeUAS] = useState(false);
 
-    const { data: settings } = useQuery({
+    const { data: settings, refetch: refetchSettings } = useQuery({
         queryKey: ['settings'],
         queryFn: async () => {
-            const { data } = await db.from('settings_lembaga').select('*').single();
-            return data as SettingsLembaga;
+            const { data } = await db.from('settings_lembaga').select('*').maybeSingle();
+            return data as SettingsLembaga | null;
         }
     });
 
+    useEffect(() => {
+        const incoming = settings?.print_theme;
+        if (incoming && incoming !== lastSyncedSettingsThemeRef.current) {
+            lastSyncedSettingsThemeRef.current = incoming;
+            const normalized = resolveInitialPrintTheme(incoming);
+            setTheme(normalized);
+            saveStoredPrintTheme(normalized);
+        }
+    }, [settings?.print_theme]);
+
     if (!settings) return <div className="p-10">Loading Settings...</div>;
 
-    // Dynamic styles based on theme
-    const headerStyle = { borderColor: theme };
+    // Dynamic styles based on theme (with WCAG contrast & ink-saving 'black' preset)
+    const themeStyles = getPrintThemeStyles(theme);
+    const headerStyle = { borderColor: themeStyles.borderColor };
+    const copyrightText = buildPrintCopyrightText(settings.nama_lembaga);
+    const printPageCss = buildPrintPageCss({
+        namaLembaga: settings.nama_lembaga,
+        size,
+    });
 
     // Helper for empty rows
     const renderEmptyRows = (count: number) => {
@@ -38,9 +63,11 @@ export default function RaportPrintBlank() {
 
     return (
         <div className={`bg-white text-black font-sans mx-auto p-8 min-h-screen print:p-0 ${size === 'A4' ? 'max-w-[210mm]' : 'max-w-[215mm]'}`}>
+            <style>{printPageCss}</style>
             <PrintSettings
                 settings={settings}
-                onSettingsChange={() => { }}
+                theme={theme}
+                onSettingsChange={() => refetchSettings()}
                 onThemeChange={setTheme}
                 onSizeChange={setSize}
                 breakBeforeKognitif={breakBeforeKognitif}
@@ -57,14 +84,14 @@ export default function RaportPrintBlank() {
                     <img src={settings.logo_url} alt="Logo" className="w-24 h-24 object-contain" />
                 )}
                 <div className="flex-1 text-center">
-                    <h1 className="text-2xl font-bold uppercase tracking-wide" style={{ color: theme !== 'black' ? theme : 'inherit' }}>{settings.nama_lembaga}</h1>
+                    <h1 className="text-2xl font-bold uppercase tracking-wide" style={{ color: themeStyles.kopTitleColor }}>{settings.nama_lembaga}</h1>
                     <p className="text-sm">{settings.alamat}</p>
                     <p className="text-sm">{settings.kota} - Telp: {settings.nomor_kontak}</p>
                 </div>
             </div>
 
             <div className="text-center mb-6">
-                <h2 className="text-xl font-bold uppercase underline" style={{ textDecorationColor: theme }}>Laporan Hasil Belajar Santri</h2>
+                <h2 className="text-xl font-bold uppercase underline" style={{ textDecorationColor: themeStyles.underlineColor }}>Laporan Hasil Belajar Santri</h2>
             </div>
 
             {/* IDENTITAS */}
@@ -101,7 +128,7 @@ export default function RaportPrintBlank() {
                 <div>
                     <h3 className="font-bold mb-2 border-b inline-block" style={headerStyle}>A. Akhlak & Perilaku</h3>
                     <table className="w-full border border-gray-300 text-sm">
-                        <thead className="bg-gray-100 border-b border-gray-300">
+                        <thead className="border-b border-gray-300" style={themeStyles.tableHeaderStyle}>
                             <tr>
                                 <th className="p-2 border-r border-gray-300 w-10">No</th>
                                 <th className="p-2 border-r border-gray-300 text-left">Aspek Penilaian</th>
@@ -119,7 +146,7 @@ export default function RaportPrintBlank() {
                 <div>
                     <h3 className="font-bold mb-2 border-b inline-block" style={headerStyle}>B. Kedisiplinan</h3>
                     <table className="w-full border border-gray-300 text-sm">
-                        <thead className="bg-gray-100 border-b border-gray-300">
+                        <thead className="border-b border-gray-300" style={themeStyles.tableHeaderStyle}>
                             <tr>
                                 <th className="p-2 border-r border-gray-300 w-10">No</th>
                                 <th className="p-2 border-r border-gray-300 text-left">Aspek Penilaian</th>
@@ -141,7 +168,7 @@ export default function RaportPrintBlank() {
                     <div className="mb-4">
                         <h4 className="font-semibold text-sm mb-1">1. Tahfidz (Hafalan)</h4>
                         <table className="w-full border border-gray-300 text-sm">
-                            <thead className="bg-gray-100 border-b border-gray-300">
+                            <thead className="border-b border-gray-300" style={themeStyles.tableHeaderStyle}>
                                 <tr>
                                     <th className="p-2 border-r border-gray-300 w-10">No</th>
                                     <th className="p-2 border-r border-gray-300 text-left">Nama Surah</th>
@@ -169,7 +196,7 @@ export default function RaportPrintBlank() {
                     <div className="mb-4">
                         <h4 className="font-semibold text-sm mb-1">2. Tahsin (Perbaikan Bacaan)</h4>
                         <table className="w-full border border-gray-300 text-sm">
-                            <thead className="bg-gray-100 border-b border-gray-300">
+                            <thead className="border-b border-gray-300" style={themeStyles.tableHeaderStyle}>
                                 <tr>
                                     <th className="p-2 border-r border-gray-300 w-10">No</th>
                                     <th className="p-2 border-r border-gray-300 text-left">Aspek Penilaian</th>
@@ -187,7 +214,7 @@ export default function RaportPrintBlank() {
                     <div>
                         <h4 className="font-semibold text-sm mb-1">3. Ujian Akhir Semester</h4>
                         <table className="w-full border border-gray-300 text-sm">
-                            <thead className="bg-gray-100 border-b border-gray-300">
+                            <thead className="border-b border-gray-300" style={themeStyles.tableHeaderStyle}>
                                 <tr>
                                     <th className="p-2 border-r border-gray-300 text-left">Materi Ujian</th>
                                     <th className="p-2 w-20 text-center">Nilai (10-100)</th>
@@ -210,7 +237,7 @@ export default function RaportPrintBlank() {
                 </div>
 
                 {/* NILAI AKHIR */}
-                <div className="mt-8 border p-4 bg-gray-50 print:bg-transparent" style={{ borderColor: theme }}>
+                <div className="mt-8 border p-4 bg-gray-50 print:bg-transparent" style={headerStyle}>
                     <h3 className="font-bold text-center mb-4">REKAPITULASI NILAI AKHIR</h3>
                     <div className="grid grid-cols-4 gap-4 text-center h-16">
                         <div>
@@ -225,7 +252,7 @@ export default function RaportPrintBlank() {
                             <p className="text-xs uppercase">Kognitif</p>
                             <p className="font-bold text-lg mt-2">.......</p>
                         </div>
-                        <div className="border-l pl-4" style={{ borderColor: theme }}>
+                        <div className="border-l pl-4" style={headerStyle}>
                             <p className="text-xs uppercase font-bold">Total / Predikat</p>
                             <p className="font-bold text-xl mt-2">....... / .......</p>
                         </div>
@@ -233,7 +260,7 @@ export default function RaportPrintBlank() {
                 </div>
 
                 {/* CATATAN */}
-                <div className="mt-4 border p-4 min-h-[100px]" style={{ borderColor: theme }}>
+                <div className="mt-4 border p-4 min-h-[100px]" style={headerStyle}>
                     <h3 className="font-bold text-sm mb-2">Catatan:</h3>
                     <div className="border-b border-dotted border-gray-300 h-6 mb-2"></div>
                     <div className="border-b border-dotted border-gray-300 h-6 mb-2"></div>
@@ -244,13 +271,13 @@ export default function RaportPrintBlank() {
                 <div className="mt-16 flex justify-between text-center text-sm break-inside-avoid">
                     <div className="w-1/3">
                         <p className="mb-16">Orang Tua / Wali</p>
-                        <p className="font-bold border-t inline-block min-w-[150px] pt-1" style={{ borderColor: theme }}>
+                        <p className="font-bold border-t inline-block min-w-[150px] pt-1" style={headerStyle}>
                             ( ................................... )
                         </p>
                     </div>
                     <div className="w-1/3">
                         <p className="mb-16">Guru Pembimbing</p>
-                        <p className="font-bold border-t inline-block min-w-[150px] pt-1 mt-16" style={{ borderColor: theme }}>
+                        <p className="font-bold border-t inline-block min-w-[150px] pt-1 mt-16" style={headerStyle}>
                             ( ................................... )
                         </p>
                     </div>
@@ -265,10 +292,16 @@ export default function RaportPrintBlank() {
                 </div>
             </div>
 
-            {/* FOOTER */}
-            <div className="mt-8 text-center text-xs text-gray-500 print:fixed print:bottom-4 print:left-0 print:w-full">
-                {settings.footer_raport || "Dicetak melalui Sistem Informasi Raport RQM"}
-            </div>
+            {/* FOOTER (tampil di layar; saat cetak ditangani @page @bottom-left agar rapi di setiap halaman) */}
+            {settings.footer_raport ? (
+                <div className="mt-8 text-center text-xs text-gray-500 print:fixed print:bottom-4 print:left-0 print:w-full">
+                    {settings.footer_raport}
+                </div>
+            ) : (
+                <div className="mt-8 pt-3 border-t border-gray-200 text-center text-xs text-gray-500 print:hidden">
+                    {copyrightText}
+                </div>
+            )}
         </div>
     );
 }

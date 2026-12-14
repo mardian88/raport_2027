@@ -5,7 +5,13 @@ import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/ca
 import { Label } from '../../components/ui/label';
 import { Trophy, Medal, Award, Crown } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
-import type { Semester, Halaqah, TeacherAssignment } from '../../types';
+import type { Semester, Halaqah, TahsinMaster, TeacherAssignment, SettingsLembaga } from '../../types';
+import {
+    calculateAverage,
+    calculateTahfidzAverage,
+    resolveHalaqahKognitifConfig,
+    resolveRankingTahsinScore,
+} from '../../utils/grading';
 
 interface RankingStudent {
     student_id: string;
@@ -14,6 +20,7 @@ interface RankingStudent {
     halaqah_name: string;
     tahfidz_score: number;
     tahsin_score: number;
+    tahsin_source: 'items' | 'uas_lisan' | 'none';
 }
 
 export default function Peringkat() {
@@ -71,10 +78,26 @@ export default function Peringkat() {
         }
     });
 
+    const { data: tahsinMasterList } = useQuery({
+        queryKey: ['tahsin_master_all'],
+        queryFn: async () => {
+            const { data } = await db.from('tahsin_master').select('*').order('urutan');
+            return (data || []) as TahsinMaster[];
+        }
+    });
+
+    const { data: settings } = useQuery({
+        queryKey: ['settings'],
+        queryFn: async () => {
+            const { data } = await db.from('settings_lembaga').select('*').maybeSingle();
+            return data as SettingsLembaga | null;
+        }
+    });
+
     // Fetch Rankings
     const { data: rankingData, isLoading } = useQuery({
-        queryKey: ['rankings', selectedHalaqahId, semesterData?.id, assignedHalaqahIds],
-        enabled: !!semesterData?.id,
+        queryKey: ['rankings', selectedHalaqahId, semesterData?.id, assignedHalaqahIds, tahsinMasterList, settings],
+        enabled: !!semesterData?.id && settings !== undefined,
         queryFn: async () => {
             const { data: rc, error } = await db
                 .from('report_cards')
@@ -117,41 +140,34 @@ export default function Peringkat() {
                     return true;
                 });
 
-            // Process and calculate scores
+            // Process and calculate scores secara konsisten dengan modul input & cetak
             const processed = data?.map((item: any) => {
                 const kognitif = item.kognitif || {};
                 const tahfidzProgress = item.tahfidz_progress || [];
+                const halaqah = item.students.halaqah;
+                const kognitifConfig = resolveHalaqahKognitifConfig(halaqah, settings);
 
-                // Calculate Tahfidz score
+                // Calculate Tahfidz score (hanya jika halaqah mengaktifkan Tahfidz)
                 let tahfidzScore = 0;
-
-                if (tahfidzProgress.length > 0) {
-                    // Average of all progress items (kb + kh) / 2
-                    const totalScore = tahfidzProgress.reduce((sum: number, prog: any) => {
-                        return sum + ((prog.kb || 0) + (prog.kh || 0)) / 2;
-                    }, 0);
-                    tahfidzScore = totalScore / tahfidzProgress.length;
-                } else {
-                    // Fallback to legacy kognitif.Tahfidz
-                    const tahfidzValues = kognitif.Tahfidz ? Object.values(kognitif.Tahfidz) as any[] : [];
-                    tahfidzScore = tahfidzValues.length > 0
-                        ? tahfidzValues.reduce((a: any, b: any) => a + b, 0) / tahfidzValues.length
-                        : 0;
+                if (kognitifConfig.tahfidz) {
+                    if (tahfidzProgress.length > 0) {
+                        tahfidzScore = calculateTahfidzAverage(tahfidzProgress);
+                    } else if (kognitif.Tahfidz) {
+                        tahfidzScore = calculateAverage(kognitif.Tahfidz);
+                    }
                 }
 
-                // Calculate Tahsin score (average of all Tahsin values)
-                const tahsinValues = kognitif.Tahsin ? Object.values(kognitif.Tahsin) as any[] : [];
-                const tahsinScore = tahsinValues.length > 0
-                    ? tahsinValues.reduce((a: any, b: any) => a + b, 0) / tahsinValues.length
-                    : 0;
+                // Calculate Tahsin score (item aktif halaqah, atau fallback UAS Lisan bila rincian Tahsin dinonaktifkan)
+                const tahsinRes = resolveRankingTahsinScore(item, halaqah, settings, tahsinMasterList);
 
                 return {
                     student_id: item.student_id,
                     student_name: item.students.nama,
                     nis: item.students.nis,
-                    halaqah_name: item.students.halaqah?.nama || '-',
+                    halaqah_name: halaqah?.nama || '-',
                     tahfidz_score: tahfidzScore,
-                    tahsin_score: tahsinScore
+                    tahsin_score: tahsinRes.score,
+                    tahsin_source: tahsinRes.source,
                 };
             }) || [];
 
@@ -338,7 +354,11 @@ export default function Peringkat() {
                                                                 {score.toFixed(1)}
                                                             </div>
                                                             <div className="text-xs text-gray-500 mt-1">
-                                                                {activeCategory === 'tahfidz' ? 'Nilai Tahfidz' : 'Nilai Tahsin'}
+                                                                {activeCategory === 'tahfidz'
+                                                                    ? 'Nilai Tahfidz'
+                                                                    : student.tahsin_source === 'uas_lisan'
+                                                                        ? 'UAS Lisan (Tahsin)'
+                                                                        : 'Nilai Tahsin'}
                                                             </div>
                                                         </div>
                                                     </div>
@@ -406,7 +426,11 @@ export default function Peringkat() {
                                                             {score.toFixed(1)}
                                                         </div>
                                                         <div className="text-xs text-gray-500 mt-1">
-                                                            {activeCategory === 'tahfidz' ? 'Nilai Tahfidz' : 'Nilai Tahsin'}
+                                                            {activeCategory === 'tahfidz'
+                                                                ? 'Nilai Tahfidz'
+                                                                : student.tahsin_source === 'uas_lisan'
+                                                                    ? 'UAS Lisan (Tahsin)'
+                                                                    : 'Nilai Tahsin'}
                                                         </div>
                                                     </div>
                                                 </div>

@@ -8,7 +8,42 @@ export const tursoDb: Client = createClient({
     authToken: TURSO_TOKEN,
 });
 
-type Filter = { field: string; op: 'eq' | 'neq' | 'in' | 'gt' | 'lt' | 'gte' | 'lte'; value: any };
+let schemaUpgradePromise: Promise<void> | null = null;
+
+/**
+ * Pastikan kolom baru (show_uas_lisan, kognitif_config, kolom surah_master)
+ * otomatis tersedia di database Turso yang sudah dibuat sebelum migrasi 003.
+ */
+async function ensureSchemaUpgrades(): Promise<void> {
+    if (schemaUpgradePromise) return schemaUpgradePromise;
+    schemaUpgradePromise = (async () => {
+        const statements = [
+            "ALTER TABLE settings_lembaga ADD COLUMN show_uas_lisan INTEGER NOT NULL DEFAULT 1 CHECK(show_uas_lisan IN (0,1))",
+            "ALTER TABLE halaqah ADD COLUMN kognitif_config TEXT",
+            "ALTER TABLE halaqah ADD COLUMN tahsin_mode TEXT NOT NULL DEFAULT 'inherit'",
+            "CREATE TABLE IF NOT EXISTS halaqah_tahsin_items (id TEXT PRIMARY KEY, halaqah_id TEXT NOT NULL, tahsin_id TEXT NOT NULL, urutan INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), FOREIGN KEY (halaqah_id) REFERENCES halaqah(id) ON DELETE CASCADE, FOREIGN KEY (tahsin_id) REFERENCES tahsin_master(id) ON DELETE CASCADE, UNIQUE(halaqah_id, tahsin_id))",
+            "ALTER TABLE surah_master ADD COLUMN nomor_surah INTEGER",
+            "ALTER TABLE surah_master ADD COLUMN nama_arab TEXT",
+            "ALTER TABLE surah_master ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1))",
+            "ALTER TABLE settings_lembaga ADD COLUMN print_theme TEXT DEFAULT 'black'",
+        ];
+        for (const sql of statements) {
+            try {
+                await tursoDb.execute(sql);
+            } catch (err: any) {
+                const msg = String(err?.message || '').toLowerCase();
+                if (!msg.includes('duplicate column') && !msg.includes('already exists')) {
+                    console.warn('[Turso Schema Upgrade Warning]', err?.message || err);
+                }
+            }
+        }
+    })();
+    return schemaUpgradePromise;
+}
+
+type Filter =
+    | { field: string; op: 'eq' | 'neq' | 'in' | 'gt' | 'lt' | 'gte' | 'lte' | 'is'; value: any }
+    | { op: 'or'; expression: string };
 
 function formatRow(row: any, _tableName?: string) {
     if (!row) return row;
@@ -16,6 +51,12 @@ function formatRow(row: any, _tableName?: string) {
 
     if ('is_active' in formatted) {
         formatted.is_active = Boolean(formatted.is_active);
+    }
+    if ('show_uas_lisan' in formatted) {
+        formatted.show_uas_lisan =
+            formatted.show_uas_lisan === null || formatted.show_uas_lisan === undefined
+                ? true
+                : Boolean(formatted.show_uas_lisan);
     }
 
     if (typeof formatted.skala_penilaian === 'string') {
@@ -33,8 +74,87 @@ function formatRow(row: any, _tableName?: string) {
     if (typeof formatted.tahsin_items === 'string') {
         try { formatted.tahsin_items = JSON.parse(formatted.tahsin_items); } catch {}
     }
+    if (typeof formatted.kognitif_config === 'string') {
+        try { formatted.kognitif_config = JSON.parse(formatted.kognitif_config); } catch {}
+    }
 
     return formatted;
+}
+
+function buildWhereClauses(filters: Filter[], args: any[]): string[] {
+    const whereClauses: string[] = [];
+
+    for (const f of filters) {
+        if (f.op === 'or') {
+            const parts = f.expression
+                .split(',')
+                .map(s => s.trim())
+                .filter(Boolean);
+            const orSqlParts: string[] = [];
+            for (const part of parts) {
+                const segs = part.split('.');
+                if (segs.length >= 3) {
+                    const col = segs[0];
+                    const op = segs[1];
+                    const rawVal = segs.slice(2).join('.');
+                    if (op === 'is' && rawVal === 'null') {
+                        orSqlParts.push(`${col} IS NULL`);
+                    } else if (op === 'eq') {
+                        orSqlParts.push(`${col} = ?`);
+                        args.push(rawVal);
+                    } else if (op === 'neq') {
+                        orSqlParts.push(`${col} != ?`);
+                        args.push(rawVal);
+                    }
+                }
+            }
+            if (orSqlParts.length > 0) {
+                whereClauses.push(`(${orSqlParts.join(' OR ')})`);
+            }
+            continue;
+        }
+
+        let colVal = f.value;
+        if (colVal === undefined) colVal = null;
+        if (typeof colVal === 'boolean') colVal = colVal ? 1 : 0;
+
+        if (f.op === 'is') {
+            if (colVal === null) {
+                whereClauses.push(f.field + ' IS NULL');
+            } else {
+                whereClauses.push(f.field + ' = ?');
+                args.push(colVal);
+            }
+        } else if (f.op === 'eq') {
+            whereClauses.push(f.field + ' = ?');
+            args.push(colVal);
+        } else if (f.op === 'neq') {
+            whereClauses.push(f.field + ' != ?');
+            args.push(colVal);
+        } else if (f.op === 'in') {
+            if (Array.isArray(colVal) && colVal.length > 0) {
+                const inPlaceholders = colVal.map(() => '?').join(',');
+                whereClauses.push(f.field + ' IN (' + inPlaceholders + ')');
+                args.push(...colVal);
+            } else {
+                whereClauses.push('1 = 0');
+            }
+        } else if (f.op === 'gt') {
+            whereClauses.push(f.field + ' > ?');
+            args.push(colVal);
+        } else if (f.op === 'gte') {
+            whereClauses.push(f.field + ' >= ?');
+            args.push(colVal);
+        } else if (f.op === 'lt') {
+            whereClauses.push(f.field + ' < ?');
+            args.push(colVal);
+        } else if (f.op === 'lte') {
+            whereClauses.push(f.field + ' <= ?');
+            args.push(colVal);
+        }
+    }
+
+    return whereClauses;
 }
 
 class TursoQueryBuilder {
@@ -91,6 +211,16 @@ class TursoQueryBuilder {
         return this;
     }
 
+    is(field: string, value: any) {
+        this.filters.push({ field, op: 'is', value });
+        return this;
+    }
+
+    or(expression: string) {
+        this.filters.push({ op: 'or', expression });
+        return this;
+    }
+
     order(field: string, opts: { ascending?: boolean } = {}) {
         if (field.includes(',')) {
             const parts = field.split(',').map(s => s.trim());
@@ -120,46 +250,13 @@ class TursoQueryBuilder {
 
     private async execute(): Promise<{ data: any; error: any; count?: number }> {
         try {
+            await ensureSchemaUpgrades();
             let realTable = this.tableName;
             if (realTable === 'student_surah_assignments') realTable = 'student_surah_assignment';
 
             let sql = 'SELECT * FROM ' + realTable;
             const args: any[] = [];
-            const whereClauses: string[] = [];
-
-            for (const f of this.filters) {
-                let colVal = f.value;
-                if (colVal === undefined) colVal = null;
-                if (typeof colVal === 'boolean') colVal = colVal ? 1 : 0;
-
-                if (f.op === 'eq') {
-                    whereClauses.push(f.field + ' = ?');
-                    args.push(colVal);
-                } else if (f.op === 'neq') {
-                    whereClauses.push(f.field + ' != ?');
-                    args.push(colVal);
-                } else if (f.op === 'in') {
-                    if (Array.isArray(colVal) && colVal.length > 0) {
-                        const inPlaceholders = colVal.map(() => '?').join(',');
-                        whereClauses.push(f.field + ' IN (' + inPlaceholders + ')');
-                        args.push(...colVal);
-                    } else {
-                        whereClauses.push('1 = 0');
-                    }
-                } else if (f.op === 'gt') {
-                    whereClauses.push(f.field + ' > ?');
-                    args.push(colVal);
-                } else if (f.op === 'gte') {
-                    whereClauses.push(f.field + ' >= ?');
-                    args.push(colVal);
-                } else if (f.op === 'lt') {
-                    whereClauses.push(f.field + ' < ?');
-                    args.push(colVal);
-                } else if (f.op === 'lte') {
-                    whereClauses.push(f.field + ' <= ?');
-                    args.push(colVal);
-                }
-            }
+            const whereClauses = buildWhereClauses(this.filters, args);
 
             if (whereClauses.length > 0) {
                 sql += ' WHERE ' + whereClauses.join(' AND ');
@@ -197,50 +294,86 @@ class TursoQueryBuilder {
                     };
                 });
             } else if (this.tableName === 'students' && this.selectedFields.includes('halaqah')) {
-                const halRes = await tursoDb.execute('SELECT * FROM halaqah');
-                const allHalaqah = halRes.rows.map(r => formatRow(r, 'halaqah'));
+                const [halRes, htiRes] = await Promise.all([
+                    tursoDb.execute('SELECT * FROM halaqah'),
+                    tursoDb.execute('SELECT * FROM halaqah_tahsin_items ORDER BY urutan ASC').catch(() => ({ rows: [] })),
+                ]);
+                const allHti = (htiRes.rows as any[]).map(r => formatRow(r, 'halaqah_tahsin_items'));
+                const allHalaqah = halRes.rows.map(r => {
+                    const formatted = formatRow(r, 'halaqah');
+                    formatted.halaqah_tahsin_items = allHti.filter(x => x.halaqah_id === formatted.id);
+                    return formatted;
+                });
                 rows = rows.map(st => ({
                     ...st,
                     halaqah_data: allHalaqah.find(h => h.id === st.halaqah_id) || null
                 }));
-            } else if (this.tableName === 'halaqah' && this.selectedFields.includes('guru')) {
-                const userRes = await tursoDb.execute('SELECT id, email, full_name, signature_url FROM users');
+            } else if (this.tableName === 'halaqah') {
+                const [userRes, htiRes] = await Promise.all([
+                    this.selectedFields.includes('guru')
+                        ? tursoDb.execute('SELECT id, email, full_name, signature_url FROM users')
+                        : Promise.resolve({ rows: [] }),
+                    tursoDb.execute('SELECT * FROM halaqah_tahsin_items ORDER BY urutan ASC').catch(() => ({ rows: [] })),
+                ]);
                 const allUsers = userRes.rows.map(r => formatRow(r, 'users'));
+                const allHti = (htiRes.rows as any[]).map(r => formatRow(r, 'halaqah_tahsin_items'));
                 rows = rows.map(h => ({
                     ...h,
-                    guru: allUsers.find(u => u.id === h.guru_id) || null
+                    ...(this.selectedFields.includes('guru')
+                        ? { guru: allUsers.find(u => u.id === h.guru_id) || null }
+                        : {}),
+                    halaqah_tahsin_items: allHti.filter(x => x.halaqah_id === h.id),
                 }));
             } else if (this.tableName === 'teacher_assignments') {
-                const userRes = await tursoDb.execute('SELECT id, email, full_name, role, signature_url FROM users');
-                const halRes = await tursoDb.execute('SELECT * FROM halaqah');
+                const [userRes, halRes, htiRes] = await Promise.all([
+                    tursoDb.execute('SELECT id, email, full_name, role, signature_url FROM users'),
+                    tursoDb.execute('SELECT * FROM halaqah'),
+                    tursoDb.execute('SELECT * FROM halaqah_tahsin_items ORDER BY urutan ASC').catch(() => ({ rows: [] })),
+                ]);
                 const allUsers = userRes.rows.map(r => formatRow(r, 'users'));
-                const allHalaqah = halRes.rows.map(r => formatRow(r, 'halaqah'));
+                const allHti = (htiRes.rows as any[]).map(r => formatRow(r, 'halaqah_tahsin_items'));
+                const allHalaqah = halRes.rows.map(r => {
+                    const formatted = formatRow(r, 'halaqah');
+                    formatted.halaqah_tahsin_items = allHti.filter(x => x.halaqah_id === formatted.id);
+                    return formatted;
+                });
                 rows = rows.map(ta => ({
                     ...ta,
                     teacher: allUsers.find(u => u.id === ta.teacher_id) || null,
                     halaqah: allHalaqah.find(h => h.id === ta.halaqah_id) || null
                 }));
             } else if (this.tableName === 'report_cards') {
-                const stRes = await tursoDb.execute('SELECT s.*, h.nama as halaqah_nama FROM students s LEFT JOIN halaqah h ON s.halaqah_id = h.id');
-                const progRes = await tursoDb.execute('SELECT * FROM tahfidz_progress');
-                const semRes = await tursoDb.execute('SELECT s.*, ay.tahun_ajaran FROM semesters s LEFT JOIN academic_years ay ON s.academic_year_id = ay.id');
+                const [stRes, halRes, htiRes, progRes, semRes] = await Promise.all([
+                    tursoDb.execute('SELECT * FROM students'),
+                    tursoDb.execute('SELECT * FROM halaqah'),
+                    tursoDb.execute('SELECT * FROM halaqah_tahsin_items ORDER BY urutan ASC').catch(() => ({ rows: [] })),
+                    tursoDb.execute('SELECT * FROM tahfidz_progress'),
+                    tursoDb.execute('SELECT s.*, ay.tahun_ajaran FROM semesters s LEFT JOIN academic_years ay ON s.academic_year_id = ay.id'),
+                ]);
                 const allStudents = stRes.rows.map(r => formatRow(r, 'students'));
+                const allHti = (htiRes.rows as any[]).map(r => formatRow(r, 'halaqah_tahsin_items'));
+                const allHalaqah = halRes.rows.map(r => {
+                    const formatted = formatRow(r, 'halaqah');
+                    formatted.halaqah_tahsin_items = allHti.filter(x => x.halaqah_id === formatted.id);
+                    return formatted;
+                });
                 const allProg = progRes.rows.map(r => formatRow(r, 'tahfidz_progress'));
                 const allSem = semRes.rows.map(r => formatRow(r, 'semesters'));
 
                 rows = rows.map(rc => {
                     const st = allStudents.find(s => s.id === rc.student_id) || null;
+                    const hal = st?.halaqah_id ? (allHalaqah.find(h => h.id === st.halaqah_id) || null) : null;
                     const sm = allSem.find(s => s.id === rc.semester_id) || null;
                     return {
                         ...rc,
                         student: st ? {
                             ...st,
-                            halaqah_data: st.halaqah_nama ? { id: st.halaqah_id, nama: st.halaqah_nama } : null
+                            halaqah_data: hal
                         } : null,
                         students: st ? {
                             ...st,
-                            halaqah: st.halaqah_nama ? { nama: st.halaqah_nama } : null,
-                            halaqah_data: st.halaqah_nama ? { id: st.halaqah_id, nama: st.halaqah_nama } : null
+                            halaqah: hal ? { nama: hal.nama } : null,
+                            halaqah_data: hal
                         } : null,
                         semester: sm ? {
                             ...sm,
@@ -288,11 +421,16 @@ class TursoInsertBuilder {
 
     private async execute(): Promise<{ data: any; error: any }> {
         try {
+            await ensureSchemaUpgrades();
             let realTable = this.tableName;
             if (realTable === 'student_surah_assignments') realTable = 'student_surah_assignment';
 
             const rawList = Array.isArray(this.rows) ? this.rows : [this.rows];
+            if (rawList.length === 0) {
+                return { data: Array.isArray(this.rows) ? [] : null, error: null };
+            }
             const insertedResults: any[] = [];
+            const statements: { sql: string; args: any[] }[] = [];
 
             for (const item of rawList) {
                 const row = { ...item };
@@ -314,8 +452,14 @@ class TursoInsertBuilder {
                 }
 
                 const sql = 'INSERT INTO ' + realTable + ' (' + cols.join(', ') + ') VALUES (' + placeholders.join(', ') + ')';
-                await tursoDb.execute({ sql, args });
+                statements.push({ sql, args });
                 insertedResults.push(formatRow(row, realTable));
+            }
+
+            if (statements.length === 1) {
+                await tursoDb.execute(statements[0]);
+            } else if (statements.length > 1) {
+                await tursoDb.batch(statements, 'write');
             }
 
             const data = this.singleMode ? insertedResults[0] : (Array.isArray(this.rows) ? insertedResults : insertedResults[0]);
@@ -351,8 +495,14 @@ class TursoUpdateBuilder {
         return this;
     }
 
+    is(field: string, value: any) {
+        this.filters.push({ field, op: 'is', value });
+        return this;
+    }
+
     private async execute(): Promise<{ data: any; error: any }> {
         try {
+            await ensureSchemaUpgrades();
             let realTable = this.tableName;
             if (realTable === 'student_surah_assignments') realTable = 'student_surah_assignment';
 
@@ -366,33 +516,13 @@ class TursoUpdateBuilder {
                 setClauses.push(k + ' = ?');
                 let v = this.updates[k];
                 if (v === undefined) v = null;
-                    if (typeof v === 'boolean') v = v ? 1 : 0;
+                if (typeof v === 'boolean') v = v ? 1 : 0;
                 else if (v !== null && typeof v === 'object') v = JSON.stringify(v);
                 args.push(v);
             }
 
             let sql = 'UPDATE ' + realTable + ' SET ' + setClauses.join(', ');
-            const whereClauses: string[] = [];
-
-            for (const f of this.filters) {
-                let colVal = f.value;
-                if (colVal === undefined) colVal = null;
-                if (typeof colVal === 'boolean') colVal = colVal ? 1 : 0;
-
-                if (f.op === 'eq') {
-                    whereClauses.push(f.field + ' = ?');
-                    args.push(colVal);
-                } else if (f.op === 'neq') {
-                    whereClauses.push(f.field + ' != ?');
-                    args.push(colVal);
-                } else if (f.op === 'in') {
-                    if (Array.isArray(colVal) && colVal.length > 0) {
-                        const inPlaceholders = colVal.map(() => '?').join(',');
-                        whereClauses.push(f.field + ' IN (' + inPlaceholders + ')');
-                        args.push(...colVal);
-                    }
-                }
-            }
+            const whereClauses = buildWhereClauses(this.filters, args);
 
             if (whereClauses.length > 0) {
                 sql += ' WHERE ' + whereClauses.join(' AND ');
@@ -441,42 +571,22 @@ class TursoDeleteBuilder {
         return this;
     }
 
+    is(field: string, value: any) {
+        this.filters.push({ field, op: 'is', value });
+        return this;
+    }
+
     private async execute(): Promise<{ data: any; error: any }> {
         try {
+            await ensureSchemaUpgrades();
             let realTable = this.tableName;
             if (realTable === 'student_surah_assignments') realTable = 'student_surah_assignment';
 
             const args: any[] = [];
-            const whereClauses: string[] = [];
-
-            for (const f of this.filters) {
-                let colVal = f.value;
-                if (colVal === undefined) colVal = null;
-                if (typeof colVal === 'boolean') colVal = colVal ? 1 : 0;
-
-                if (f.op === 'eq') {
-                    whereClauses.push(f.field + ' = ?');
-                    args.push(colVal);
-                } else if (f.op === 'neq') {
-                    whereClauses.push(f.field + ' != ?');
-                    args.push(colVal);
-                } else if (f.op === 'gt') {
-                    whereClauses.push(f.field + ' > ?');
-                    args.push(colVal);
-                } else if (f.op === 'gte') {
-                    whereClauses.push(f.field + ' >= ?');
-                    args.push(colVal);
-                } else if (f.op === 'in') {
-                    if (Array.isArray(colVal) && colVal.length > 0) {
-                        const inPlaceholders = colVal.map(() => '?').join(',');
-                        whereClauses.push(f.field + ' IN (' + inPlaceholders + ')');
-                        args.push(...colVal);
-                    }
-                }
-            }
+            const whereClauses = buildWhereClauses(this.filters, args);
 
             if (realTable === 'academic_years') {
-                const idFilter = this.filters.find(f => f.field === 'id' && f.op === 'eq');
+                const idFilter = this.filters.find((f): f is Extract<Filter, { field: string }> => 'field' in f && f.field === 'id' && f.op === 'eq');
                 if (idFilter) {
                     await tursoDb.execute({
                         sql: 'DELETE FROM semesters WHERE academic_year_id = ?',
@@ -504,43 +614,119 @@ class TursoDeleteBuilder {
 }
 
 class TursoUpsertBuilder {
-    constructor(private tableName: string, private rows: any | any[]) {}
+    constructor(
+        private tableName: string,
+        private rows: any | any[],
+        private options?: { onConflict?: string }
+    ) {}
+
+    private serializeValue(v: any) {
+        if (v === undefined) return null;
+        if (typeof v === 'boolean') return v ? 1 : 0;
+        if (v !== null && typeof v === 'object') return JSON.stringify(v);
+        return v;
+    }
 
     private async execute(): Promise<{ data: any; error: any }> {
         try {
+            await ensureSchemaUpgrades();
             let realTable = this.tableName;
             if (realTable === 'student_surah_assignments') realTable = 'student_surah_assignment';
 
             const rawList = Array.isArray(this.rows) ? this.rows : [this.rows];
+            if (rawList.length === 0) {
+                return { data: Array.isArray(this.rows) ? [] : null, error: null };
+            }
+
+            const conflictCols = (this.options?.onConflict || '')
+                .split(',')
+                .map(s => s.trim())
+                .filter(Boolean);
+
             const results: any[] = [];
             const statements: { sql: string; args: any[] }[] = [];
 
-            for (const item of rawList) {
-                const row = { ...item };
-                if (!row.id) row.id = crypto.randomUUID();
+            if (conflictCols.length > 0) {
+                const firstCol = conflictCols[0];
+                const firstVals = Array.from(
+                    new Set(rawList.map(r => this.serializeValue(r[firstCol])).filter(v => v !== null))
+                );
 
-                const keys = Object.keys(row);
-                const cols: string[] = [];
-                const placeholders: string[] = [];
-                const args: any[] = [];
-
-                for (const k of keys) {
-                    cols.push(k);
-                    placeholders.push('?');
-                    let v = row[k];
-                    if (v === undefined) v = null;
-                    if (typeof v === 'boolean') v = v ? 1 : 0;
-                    else if (v !== null && typeof v === 'object') v = JSON.stringify(v);
-                    args.push(v);
+                const existingByKey = new Map<string, any[]>();
+                if (firstVals.length > 0) {
+                    const ph = firstVals.map(() => '?').join(',');
+                    const existingRes = await tursoDb.execute({
+                        sql: `SELECT * FROM ${realTable} WHERE ${firstCol} IN (${ph})`,
+                        args: firstVals,
+                    });
+                    for (const row of existingRes.rows as any[]) {
+                        const key = conflictCols.map(c => String(row[c] ?? '')).join('::');
+                        const list = existingByKey.get(key) || [];
+                        list.push(row);
+                        existingByKey.set(key, list);
+                    }
                 }
 
-                const sql = 'INSERT OR REPLACE INTO ' + realTable + ' (' + cols.join(', ') + ') VALUES (' + placeholders.join(', ') + ')';
-                statements.push({ sql, args });
-                results.push(formatRow(row, realTable));
+                for (const item of rawList) {
+                    const row = { ...item };
+                    const key = conflictCols.map(c => String(this.serializeValue(row[c]) ?? '')).join('::');
+                    const matches = existingByKey.get(key) || [];
+
+                    if (matches.length > 0) {
+                        const targetId = matches[0].id;
+                        const updateCols = Object.keys(row).filter(k => k !== 'id');
+                        if (updateCols.length > 0) {
+                            const setSql = updateCols.map(k => `${k} = ?`).join(', ');
+                            const args = updateCols.map(k => this.serializeValue(row[k]));
+                            args.push(targetId);
+                            statements.push({
+                                sql: `UPDATE ${realTable} SET ${setSql} WHERE id = ?`,
+                                args,
+                            });
+                        }
+                        for (let i = 1; i < matches.length; i++) {
+                            statements.push({
+                                sql: `DELETE FROM ${realTable} WHERE id = ?`,
+                                args: [matches[i].id],
+                            });
+                        }
+                        results.push(formatRow({ ...row, id: targetId }, realTable));
+                    } else {
+                        if (!row.id) row.id = crypto.randomUUID();
+                        const keys = Object.keys(row);
+                        const cols = keys.join(', ');
+                        const placeholders = keys.map(() => '?').join(', ');
+                        const args = keys.map(k => this.serializeValue(row[k]));
+                        statements.push({
+                            sql: `INSERT INTO ${realTable} (${cols}) VALUES (${placeholders})`,
+                            args,
+                        });
+                        results.push(formatRow(row, realTable));
+                    }
+                }
+            } else {
+                for (const item of rawList) {
+                    const row = { ...item };
+                    if (!row.id) row.id = crypto.randomUUID();
+
+                    const keys = Object.keys(row);
+                    const cols: string[] = [];
+                    const placeholders: string[] = [];
+                    const args: any[] = [];
+
+                    for (const k of keys) {
+                        cols.push(k);
+                        placeholders.push('?');
+                        args.push(this.serializeValue(row[k]));
+                    }
+
+                    const sql = 'INSERT OR REPLACE INTO ' + realTable + ' (' + cols.join(', ') + ') VALUES (' + placeholders.join(', ') + ')';
+                    statements.push({ sql, args });
+                    results.push(formatRow(row, realTable));
+                }
             }
 
             if (statements.length > 0) {
-                // Gunakan batch untuk eksekusi yang jauh lebih cepat dalam 1 network request
                 await tursoDb.batch(statements, 'write');
             }
 
@@ -581,8 +767,8 @@ export const tursoClient: any = {
             delete() {
                 return new TursoDeleteBuilder(tableName);
             },
-            upsert(rows: any | any[]) {
-                return new TursoUpsertBuilder(tableName, rows);
+            upsert(rows: any | any[], options?: { onConflict?: string }) {
+                return new TursoUpsertBuilder(tableName, rows, options);
             }
         };
     },

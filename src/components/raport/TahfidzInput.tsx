@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { tursoClient as db } from '../../lib/turso-client';
 import type { SurahMaster, TahfidzProgress } from '../../types';
+import { calculateTahfidzAverage, deduplicateTahfidzProgress } from '../../utils/grading';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 import { ScoreInput } from './ScoreInput';
@@ -12,15 +13,26 @@ import { Input } from '../ui/input';
 interface TahfidzInputProps {
     reportCardId?: string;
     studentId?: string; // Add studentId to fetch assigned surah
+    restoredProgress?: { version: number; data: Record<string, { kb: number; kh: number }> } | null;
     onScoreChange: (avgScore: number) => void;
     onProgressChange?: (data: Record<string, { kb: number; kh: number }>) => void;
+    onHydratedChange?: (hydrated: boolean) => void;
 }
 
-export function TahfidzInput({ reportCardId, studentId, onScoreChange, onProgressChange }: TahfidzInputProps) {
+export function TahfidzInput({
+    reportCardId,
+    studentId,
+    restoredProgress,
+    onScoreChange,
+    onProgressChange,
+    onHydratedChange,
+}: TahfidzInputProps) {
     const { toast } = useToast();
     const queryClient = useQueryClient();
     const [selectedJuz, setSelectedJuz] = useState<number | null>(null);
     const [progressData, setProgressData] = useState<Record<string, { kb: number; kh: number }>>({});
+    const isHydratedRef = useRef(false);
+    const lastRestoredVersionRef = useRef(0);
 
     // Editing state
     const [editingSurahId, setEditingSurahId] = useState<string | null>(null);
@@ -64,7 +76,7 @@ export function TahfidzInput({ reportCardId, studentId, onScoreChange, onProgres
     });
 
     // Fetch existing progress if reportCardId exists
-    const { data: existingProgress } = useQuery({
+    const { data: existingProgress, isLoading: loadingProgress } = useQuery({
         queryKey: ['tahfidz_progress', reportCardId],
         enabled: !!reportCardId,
         queryFn: async () => {
@@ -76,30 +88,65 @@ export function TahfidzInput({ reportCardId, studentId, onScoreChange, onProgres
         }
     });
 
-    // Load existing progress into state
+    // Reset hydration flag when student or reportCard changes
     useEffect(() => {
-        if (existingProgress) {
-            const progressMap: Record<string, { kb: number; kh: number }> = {};
-            existingProgress.forEach(p => {
-                progressMap[p.surah_id] = { kb: p.kb, kh: p.kh };
-            });
-            setProgressData(progressMap);
+        isHydratedRef.current = false;
+        if (!restoredProgress || restoredProgress.version === 0) {
+            lastRestoredVersionRef.current = 0;
         }
-    }, [existingProgress]);
+        onHydratedChange?.(false);
+    }, [studentId, reportCardId]);
 
-    // Calculate average score whenever progress changes
+    // Load restored draft or DB existing progress into state
     useEffect(() => {
-        const scores = Object.values(progressData);
-        if (scores.length === 0) {
-            onScoreChange(0); // Default to 0 (blank)
+        if (!studentId) {
+            setProgressData({});
+            isHydratedRef.current = true;
+            onHydratedChange?.(true);
             return;
         }
 
-        const totalScore = scores.reduce((sum, { kb, kh }) => {
-            return sum + ((kb + kh) / 2);
-        }, 0);
+        if (!restoredProgress || restoredProgress.version === 0) {
+            lastRestoredVersionRef.current = 0;
+        }
 
-        const avgScore = totalScore / scores.length;
+        // Prioritaskan draft yang baru dipulihkan (jika versinya lebih baru dari restore terakhir)
+        if (restoredProgress && restoredProgress.version > 0 && restoredProgress.version !== lastRestoredVersionRef.current) {
+            lastRestoredVersionRef.current = restoredProgress.version;
+            setProgressData(restoredProgress.data || {});
+            isHydratedRef.current = true;
+            onHydratedChange?.(true);
+            return;
+        }
+
+        // Jika sudah terhidrasi dari draft untuk santri ini, jangan ditimpa balik oleh existingProgress
+        if (restoredProgress && restoredProgress.version > 0 && lastRestoredVersionRef.current === restoredProgress.version) {
+            return;
+        }
+
+        if (!reportCardId) {
+            setProgressData({});
+            isHydratedRef.current = true;
+            onHydratedChange?.(true);
+            return;
+        }
+
+        if (!loadingProgress && existingProgress !== undefined) {
+            const unique = deduplicateTahfidzProgress(existingProgress);
+            const progressMap: Record<string, { kb: number; kh: number }> = {};
+            unique.forEach(p => {
+                progressMap[p.surah_id] = { kb: p.kb, kh: p.kh };
+            });
+            setProgressData(progressMap);
+            isHydratedRef.current = true;
+            onHydratedChange?.(true);
+        }
+    }, [existingProgress, loadingProgress, reportCardId, studentId, restoredProgress]);
+
+    // Calculate average score whenever progress changes (only after initial hydration)
+    useEffect(() => {
+        if (!isHydratedRef.current) return;
+        const avgScore = calculateTahfidzAverage(progressData);
         onScoreChange(avgScore);
         if (onProgressChange) {
             onProgressChange(progressData);

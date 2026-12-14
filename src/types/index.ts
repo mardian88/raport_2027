@@ -1,11 +1,29 @@
-export type UserRole = 'admin' | 'guru' | 'viewer';
+export type UserRole = 'admin' | 'guru' | 'viewer' | 'pembimbing';
 
 export interface User {
     id: string;
     email: string;
-    role: 'admin' | 'guru' | 'viewer';
+    role: UserRole;
     full_name?: string;
     signature_url?: string;
+}
+
+export type HalaqahTahsinMode = 'inherit' | 'custom' | 'none';
+
+export interface HalaqahTahsinItem {
+    id: string;
+    halaqah_id: string;
+    tahsin_id: string;
+    urutan: number;
+    created_at?: string;
+    tahsin?: TahsinMaster;
+}
+
+export interface HalaqahKognitifConfig {
+    tahfidz: boolean;
+    tahsin: boolean;
+    uas_tulis: boolean;
+    uas_lisan: 'inherit' | boolean;
 }
 
 export interface Halaqah {
@@ -14,6 +32,9 @@ export interface Halaqah {
     guru_id?: string;
     is_active: boolean;
     tahsin_items?: string[];
+    tahsin_mode?: HalaqahTahsinMode;
+    halaqah_tahsin_items?: HalaqahTahsinItem[];
+    kognitif_config?: HalaqahKognitifConfig | null;
     shift?: 'Siang' | 'Sore' | 'Malam'; // New field
     guru?: User; // Joined data
 }
@@ -46,6 +67,7 @@ export interface SettingsLembaga {
     signature_url?: string;
     tempat_tanggal_raport?: string;
     show_uas_lisan?: boolean;
+    print_theme?: string | null;
 }
 
 export interface Student {

@@ -22,31 +22,60 @@ export default function Settings() {
     const { data: settings, isLoading } = useQuery({
         queryKey: ['settings'],
         queryFn: async () => {
-            const { data, error } = await db.from('settings_lembaga').select('*').single();
-            if (error && error.code !== 'PGRST116') throw error; // PGRST116 is "no rows returned"
+            const { data, error } = await db.from('settings_lembaga').select('*').maybeSingle();
+            if (error) throw error;
             return data as SettingsLembaga | null;
         },
     });
 
     useEffect(() => {
         if (settings) {
-            setFormData(settings);
-            setGradeScale(settings.skala_penilaian || { A: 90, B: 80, C: 70, D: 0 });
+            setFormData({
+                ...settings,
+                show_uas_lisan: settings.show_uas_lisan !== false,
+            });
+            setGradeScale(settings.skala_penilaian || { A: 85, B: 70, C: 60, D: 0 });
+        } else {
+            setFormData({
+                bobot_akhlak: 30,
+                bobot_kedisiplinan: 30,
+                bobot_kognitif: 40,
+                show_uas_lisan: true,
+            });
+            setGradeScale({ A: 85, B: 70, C: 60, D: 0 });
         }
     }, [settings]);
 
     const mutation = useMutation({
         mutationFn: async (newData: Partial<SettingsLembaga>) => {
+            const payload = {
+                nama_lembaga: newData.nama_lembaga || 'Rumah Qur\'an Muharrik',
+                alamat: newData.alamat || null,
+                kota: newData.kota || null,
+                nomor_kontak: newData.nomor_kontak || null,
+                nama_kepala_lembaga: newData.nama_kepala_lembaga || null,
+                nip_kepala_lembaga: newData.nip_kepala_lembaga || null,
+                logo_url: newData.logo_url || null,
+                signature_url: newData.signature_url || null,
+                bobot_akhlak: Number(newData.bobot_akhlak ?? 30),
+                bobot_kedisiplinan: Number(newData.bobot_kedisiplinan ?? 30),
+                bobot_kognitif: Number(newData.bobot_kognitif ?? 40),
+                skala_penilaian: newData.skala_penilaian || gradeScale,
+                footer_raport: newData.footer_raport || null,
+                tempat_tanggal_raport: newData.tempat_tanggal_raport || null,
+                show_uas_lisan: newData.show_uas_lisan !== false,
+            };
+
             if (settings?.id) {
                 const { error } = await db
                     .from('settings_lembaga')
-                    .update(newData)
+                    .update(payload)
                     .eq('id', settings.id);
                 if (error) throw error;
             } else {
                 const { error } = await db
                     .from('settings_lembaga')
-                    .insert([newData]);
+                    .insert([payload]);
                 if (error) throw error;
             }
         },
@@ -126,8 +155,24 @@ export default function Settings() {
         setGradeScale(updated);
     };
 
+    const totalBobot =
+        Number(formData.bobot_akhlak || 0) +
+        Number(formData.bobot_kedisiplinan || 0) +
+        Number(formData.bobot_kognitif || 0);
+
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
+        const bA = Number(formData.bobot_akhlak || 0);
+        const bK = Number(formData.bobot_kedisiplinan || 0);
+        const bG = Number(formData.bobot_kognitif || 0);
+        if (bA <= 0 || bK <= 0 || bG <= 0) {
+            showAlert.warning('Bobot Tidak Valid', 'Setiap bobot (Akhlak, Kedisiplinan, Kognitif) harus lebih dari 0%.');
+            return;
+        }
+        if (Math.abs(bA + bK + bG - 100) >= 0.5) {
+            showAlert.warning('Total Bobot Harus 100%', `Total bobot saat ini ${bA + bK + bG}%. Sesuaikan agar berjumlah tepat 100%.`);
+            return;
+        }
         mutation.mutate({ ...formData, skala_penilaian: gradeScale });
     };
 
@@ -255,7 +300,9 @@ export default function Settings() {
                                     />
                                 </div>
                             </div>
-                            <p className="text-sm text-gray-500">Total harus 100%</p>
+                            <p className={`text-sm font-medium ${Math.abs(totalBobot - 100) < 0.5 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                                Total saat ini: {totalBobot}% (wajib 100%)
+                            </p>
                         </CardContent>
                     </Card>
 
@@ -398,7 +445,7 @@ export default function Settings() {
                                 </Label>
                             </div>
                             <p className="text-sm text-gray-500">
-                                Jika dinonaktifkan, field UAS Lisan tidak akan muncul di input dan tidak akan tercetak di raport.
+                                Pengaturan default untuk seluruh lembaga. Jika dinonaktifkan, field UAS Lisan tidak akan muncul di input dan tidak tercetak di raport — kecuali diaktifkan secara khusus untuk halaqah tertentu di menu <strong>Manajemen Halaqah</strong>.
                             </p>
                         </CardContent>
                     </Card>

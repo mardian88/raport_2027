@@ -1,7 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { tursoClient as db } from '../../lib/turso-client';
-import type { Student, SettingsLembaga, ReportCard, Semester, TeacherAssignment } from '../../types';
+import type { Student, SettingsLembaga, ReportCard, Semester, TeacherAssignment, TahsinMaster } from '../../types';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { Label } from '../../components/ui/label';
@@ -9,8 +9,20 @@ import { EmptyState } from '../../components/raport/EmptyState';
 import { showAlert } from '../../utils/sweetAlert';
 import { ScoreInput } from '../../components/raport/ScoreInput';
 import { TahfidzInput } from '../../components/raport/TahfidzInput';
-import { calculateAverage, calculateFinalScore, calculateKognitifScore, formatScore, getPredikat } from '../../utils/grading';
-import { Save, Printer, Plus, ArrowUp, ArrowDown } from 'lucide-react';
+import {
+    calculateAverage,
+    calculateFinalScore,
+    calculateKognitifScore,
+    calculateTahfidzAverage,
+    getKognitifBreakdown,
+    calculateAttendanceScore,
+    filterKedisiplinanByShift,
+    resolveActiveTahsinItems,
+    resolveHalaqahKognitifConfig,
+    formatScore,
+    getPredikat,
+} from '../../utils/grading';
+import { Save, Printer, Plus, ArrowUp, ArrowDown, RotateCcw, Clock } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useUnsavedChangesWarning } from '../../hooks/useUnsavedChangesWarning';
 import { useAuth } from '../../hooks/useAuth';
@@ -58,7 +70,7 @@ export default function RaportInput() {
     const [kedisiplinan, setKedisiplinan] = useState<Record<string, number>>({});
 
     // Tahfidz State
-    const [tahfidzScore, setTahfidzScore] = useState(85);
+    const [tahfidzScore, setTahfidzScore] = useState(0);
     const [tahfidzProgress, setTahfidzProgress] = useState<Record<string, { kb: number; kh: number }>>({});
 
     const [tahsin, setTahsin] = useState<Record<string, number>>(defaultKognitif.Tahsin);
@@ -72,9 +84,17 @@ export default function RaportInput() {
     const [alpa, setAlpa] = useState<number | string>(0);
     const [effectiveDays, setEffectiveDays] = useState<number | string>(120); // Default 120 days
 
-    // Track unsaved changes
+    // Track unsaved changes & draft hydration
     const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
     const [initialFormState, setInitialFormState] = useState<string>('');
+    const [hydratedKey, setHydratedKey] = useState<string>('');
+    const [restoredDraftTime, setRestoredDraftTime] = useState<string | null>(null);
+    const [restoredTahfidz, setRestoredTahfidz] = useState<{ version: number; data: Record<string, { kb: number; kh: number }> } | null>(null);
+    const [discardTick, setDiscardTick] = useState(0);
+    const [tahfidzHydrated, setTahfidzHydrated] = useState(true);
+    const draftVersionRef = useRef(0);
+    const latestDraftPayloadRef = useRef<{ key: string; payload: any } | null>(null);
+    const initialTahfidzSnapshotRef = useRef<string | null>(null);
 
     // Scroll State
     const [showScrollTop, setShowScrollTop] = useState(false);
@@ -131,24 +151,23 @@ export default function RaportInput() {
         }
     });
 
-    // Fetch Global Tahsin Items (Fallback)
-    const { data: globalTahsinItems } = useQuery({
-        queryKey: ['tahsin_master_global'],
+    // Fetch All Tahsin Master Items (Global + per-Halaqah)
+    const { data: tahsinMasterList } = useQuery({
+        queryKey: ['tahsin_master_all'],
         queryFn: async () => {
             const { data } = await db
                 .from('tahsin_master')
-                .select('nama_item')
-                .eq('is_active', true)
+                .select('*')
                 .order('urutan');
-            return data?.map(i => i.nama_item) || [];
+            return (data || []) as TahsinMaster[];
         }
     });
 
     const { data: activeSemesterData } = useQuery({
         queryKey: ['active_semester'],
         queryFn: async () => {
-            const { data } = await db.from('semesters').select('*, academic_year:academic_years(*)').eq('is_active', true).single();
-            return data as Semester & { academic_year: any };
+            const { data } = await db.from('semesters').select('*, academic_year:academic_years(*)').eq('is_active', true).maybeSingle();
+            return data as (Semester & { academic_year: any }) | null;
         }
     });
 
@@ -201,13 +220,13 @@ export default function RaportInput() {
     const { data: settings } = useQuery({
         queryKey: ['settings'],
         queryFn: async () => {
-            const { data } = await db.from('settings_lembaga').select('*').single();
-            return data as SettingsLembaga;
+            const { data } = await db.from('settings_lembaga').select('*').maybeSingle();
+            return data as SettingsLembaga | null;
         }
     });
 
     // Fetch existing report
-    const { data: existingReport } = useQuery({
+    const { data: existingReport, isLoading: isLoadingReport } = useQuery({
         queryKey: ['report_card', selectedStudentId, activeSemester?.id],
         enabled: !!selectedStudentId && !!activeSemester?.id,
         queryFn: async () => {
@@ -216,246 +235,252 @@ export default function RaportInput() {
                 .select('*')
                 .eq('student_id', selectedStudentId)
                 .eq('semester_id', activeSemester!.id)
-                .single();
-            return data as ReportCard;
+                .maybeSingle();
+            return data as ReportCard | null;
         }
     });
 
-    // Load existing data
+    const currentStudentKey = selectedStudentId && activeSemester ? `${selectedStudentId}::${activeSemester.id}` : '';
+
+    // Reset hydration lock immediately when switching students
     useEffect(() => {
-        if (selectedStudentId && activeSemester && students) {
-            const draftKey = `draft_raport_${selectedStudentId}_${activeSemester.id}`;
-            const student = students.find(s => s.id === selectedStudentId);
+        setHydratedKey('');
+        setInitialFormState('');
+        setHasUnsavedChanges(false);
+        setRestoredDraftTime(null);
+        setRestoredTahfidz(null);
+        latestDraftPayloadRef.current = null;
+        initialTahfidzSnapshotRef.current = null;
+    }, [currentStudentKey]);
 
-            // Determine active Tahsin items
-            // Priority: Halaqah Config -> Global Fallback
-            // Filter out obsolete items like "Panjang Pendek"
-            const rawTahsinItems = (student?.halaqah_data?.tahsin_items && student.halaqah_data.tahsin_items.length > 0)
-                ? student.halaqah_data.tahsin_items
-                : (globalTahsinItems || []);
-
-            const activeTahsinItems = rawTahsinItems.filter(item => item !== 'Panjang Pendek');
-
-            if (existingReport) {
-                // Load from saved report
-                // Load from saved report with migration logic
-                // Ensure legacy items are removed and renamed items are mapped
-
-                // Migrate Akhlak
-                const savedAkhlak = existingReport.akhlak || {};
-                const newAkhlak = { ...defaultAkhlak };
-                Object.keys(savedAkhlak).forEach(k => {
-                    // Filter out removed items
-                    if (k === 'Adab Kepada Allah & Rasul' || k === 'Adab Kepada Orang Tua') return;
-                    // Map keys if needed (Adab Terhadap... -> Adab Kepada...)
-                    // The previous default had "Adab Terhadap Guru", new has "Adab Kepada Guru"
-                    // We should normalize.
-                    let normalizedKey = k;
-                    if (k === 'Adab Terhadap Guru') normalizedKey = 'Adab Kepada Guru';
-                    if (k === 'Adab Terhadap Teman') normalizedKey = 'Adab Kepada Teman';
-
-                    if (normalizedKey in newAkhlak) {
-                        newAkhlak[normalizedKey] = savedAkhlak[k];
-                    }
-                });
-                setAkhlak(newAkhlak);
-
-                // Migrate Kedisiplinan with shift awareness
-                const shiftToCheck = student?.halaqah_data?.shift || student?.shift;
-                const savedKedisiplinan = existingReport.kedisiplinan || {};
-                const newKedisiplinan = createKedisiplinan(shiftToCheck);
-
-                // Migrate old data: if "Ketepatan Waktu" doesn't exist, copy from "Kehadiran"
-                if (savedKedisiplinan["Kehadiran"] !== undefined && savedKedisiplinan["Ketepatan Waktu"] === undefined) {
-                    savedKedisiplinan["Ketepatan Waktu"] = savedKedisiplinan["Kehadiran"];
-                }
-
-                Object.keys(savedKedisiplinan).forEach(k => {
-                    // Rename logic
-                    if (k === 'Tilawah Mandiri') {
-                        newKedisiplinan['Tilawah & Hafalan Mandiri'] = savedKedisiplinan[k];
-                        return;
-                    }
-                    if (k === 'Sholat Berjamaah') {
-                        // Only set if not Siang shift
-                        if (shiftToCheck !== 'Siang') {
-                            newKedisiplinan['Shalat Berjamaah'] = savedKedisiplinan[k];
-                        }
-                        return;
-                    }
-                    if (k === 'Shalat Berjamaah') {
-                        // Only set if not Siang shift
-                        if (shiftToCheck !== 'Siang') {
-                            newKedisiplinan['Shalat Berjamaah'] = savedKedisiplinan[k];
-                        }
-                        return;
-                    }
-
-                    if (k in newKedisiplinan) {
-                        newKedisiplinan[k] = savedKedisiplinan[k];
-                    }
-                });
-                setKedisiplinan(newKedisiplinan);
-
-                // Merge existing scores with active items
-                // If an item is active but has no score, set default 10
-                // If an item has score but is no longer active, keep it (or filter it? User said "only active group appears")
-                // Let's filter to show ONLY active items, but preserve scores if they exist.
-
-                const savedTahsin = existingReport.kognitif?.Tahsin || {};
-                const newTahsin: Record<string, number> = {};
-
-                activeTahsinItems.forEach(item => {
-                    newTahsin[item] = savedTahsin[item] || 10;
-                });
-
-                setTahsin(newTahsin);
-                setUasTulis(existingReport.uas_tulis || 10);
-                setUasLisan(existingReport.uas_lisan || 10);
-                setCatatan(existingReport.catatan || '');
-
-                // Load attendance
-                setSakit(existingReport.sakit || 0);
-                setIzin(existingReport.izin || 0);
-                setAlpa(existingReport.alpa || 0);
-
-                // Load effective days
-                if (existingReport.jumlah_hari_efektif) {
-                    setEffectiveDays(existingReport.jumlah_hari_efektif);
-                } else if (activeSemester.jumlah_hari_efektif) {
-                    setEffectiveDays(activeSemester.jumlah_hari_efektif);
-                }
-
-                // Clear draft
-                localStorage.removeItem(draftKey);
-            } else {
-                // Try to load from draft
-                const savedDraft = localStorage.getItem(draftKey);
-                if (savedDraft) {
-                    try {
-                        const draft = JSON.parse(savedDraft);
-                        setAkhlak(draft.akhlak || defaultAkhlak);
-
-                        // Use shift-aware kedisiplinan
-                        const shiftToCheck = student?.halaqah_data?.shift || student?.shift;
-                        setKedisiplinan(draft.kedisiplinan || createKedisiplinan(shiftToCheck));
-
-                        // Apply same logic to draft
-                        const draftTahsin = draft.tahsin || {};
-                        const newTahsin: Record<string, number> = {};
-                        activeTahsinItems.forEach(item => {
-                            newTahsin[item] = draftTahsin[item] || 10;
-                        });
-                        setTahsin(newTahsin);
-
-                        setUasTulis(draft.uasTulis || 10);
-                        setUasLisan(draft.uasLisan || 10);
-                        setCatatan(draft.catatan || '');
-
-                        setSakit(draft.sakit || 0);
-                        setIzin(draft.izin || 0);
-                        setAlpa(draft.alpa || 0);
-                        setEffectiveDays(draft.effectiveDays || (activeSemester.jumlah_hari_efektif || 120));
-                    } catch (e) {
-                        resetForm(activeTahsinItems);
-                    }
-                } else {
-                    resetForm(activeTahsinItems);
-                }
-            }
+    // Load existing DB data and restore newer local draft (meski baru terisi setengah)
+    useEffect(() => {
+        if (!selectedStudentId || !activeSemester || !students || isLoadingReport || tahsinMasterList === undefined) {
+            return;
         }
-    }, [existingReport, selectedStudentId, activeSemester, students, globalTahsinItems]);
 
-    const resetForm = (items: string[] = []) => {
-        setAkhlak(defaultAkhlak);
+        const draftKey = `draft_raport_${selectedStudentId}_${activeSemester.id}`;
+        const student = students.find(s => s.id === selectedStudentId);
+        const activeTahsinItems = resolveActiveTahsinItems(student?.halaqah_data, tahsinMasterList);
+        const shiftToCheck = student?.halaqah_data?.shift || student?.shift;
 
-        // Use shift-aware kedisiplinan
-        const shiftToCheck = selectedStudent?.halaqah_data?.shift || selectedStudent?.shift;
-        setKedisiplinan(createKedisiplinan(shiftToCheck));
-
-        const initialTahsin: Record<string, number> = {};
-        items.forEach(item => {
-            initialTahsin[item] = 10;
+        // 1. Siapkan baseline dari DB (jika sudah pernah disimpan) atau default kosong
+        let baseAkhlak = { ...defaultAkhlak };
+        let baseKedisiplinan = createKedisiplinan(shiftToCheck);
+        const baseTahsin: Record<string, number> = {};
+        activeTahsinItems.forEach(item => {
+            baseTahsin[item] = existingReport ? (existingReport.kognitif?.Tahsin?.[item] ?? 85) : 85;
         });
-        setTahsin(initialTahsin);
+        let baseUasTulis = existingReport ? (existingReport.uas_tulis ?? 85) : 85;
+        let baseUasLisan = existingReport ? (existingReport.uas_lisan ?? 85) : 85;
+        let baseCatatan = existingReport ? (existingReport.catatan || '') : '';
+        let baseSakit: number | string = existingReport ? (existingReport.sakit || 0) : 0;
+        let baseIzin: number | string = existingReport ? (existingReport.izin || 0) : 0;
+        let baseAlpa: number | string = existingReport ? (existingReport.alpa || 0) : 0;
+        let baseEffectiveDays: number | string = existingReport?.jumlah_hari_efektif || activeSemester.jumlah_hari_efektif || 120;
 
-        setUasTulis(10);
-        setUasLisan(10);
-        setCatatan('');
-        setTahfidzScore(10);
-        setTahfidzProgress({});
-        setSakit(0);
-        setIzin(0);
-        setAlpa(0);
-        setEffectiveDays(activeSemester?.jumlah_hari_efektif || 120);
-    };
-
-    // Track form changes
-    useEffect(() => {
-        if (selectedStudentId && activeSemester) {
-            const currentState = JSON.stringify({
-                akhlak,
-                kedisiplinan,
-                tahsin,
-                uasTulis,
-                uasLisan,
-                catatan,
-                tahfidzProgress,
-                sakit,
-                izin,
-                alpa,
-                effectiveDays
+        if (existingReport) {
+            const savedAkhlak = existingReport.akhlak || {};
+            Object.keys(savedAkhlak).forEach(k => {
+                if (k === 'Adab Kepada Allah & Rasul' || k === 'Adab Kepada Orang Tua') return;
+                let normalizedKey = k;
+                if (k === 'Adab Terhadap Guru') normalizedKey = 'Adab Kepada Guru';
+                if (k === 'Adab Terhadap Teman') normalizedKey = 'Adab Kepada Teman';
+                if (normalizedKey in baseAkhlak) {
+                    baseAkhlak[normalizedKey] = savedAkhlak[k];
+                }
             });
 
-            if (initialFormState === '') {
-                // First load, set initial state
-                setInitialFormState(currentState);
-                setHasUnsavedChanges(false);
-            } else {
-                // Check if changed
-                setHasUnsavedChanges(currentState !== initialFormState);
+            const normalizedSavedKed = filterKedisiplinanByShift(existingReport.kedisiplinan || {}, shiftToCheck);
+            Object.keys(normalizedSavedKed).forEach(k => {
+                if (k in baseKedisiplinan) {
+                    baseKedisiplinan[k] = normalizedSavedKed[k];
+                }
+            });
+        }
+
+        // 2. Cek apakah ada draft lokal yang belum disimpan ke DB (atau lebih baru dari DB)
+        let restoredFromDraft = false;
+        const savedDraftRaw = localStorage.getItem(draftKey);
+        if (savedDraftRaw) {
+            try {
+                const draft = JSON.parse(savedDraftRaw);
+                const draftTime = draft.timestamp ? new Date(draft.timestamp).getTime() : 0;
+                const dbTime = (existingReport as any)?.updated_at ? new Date((existingReport as any).updated_at).getTime() : 0;
+
+                if (draft.isDirty && (!existingReport || draftTime >= dbTime)) {
+                    restoredFromDraft = true;
+                    if (draft.akhlak) baseAkhlak = draft.akhlak;
+                    if (draft.kedisiplinan) {
+                        baseKedisiplinan = filterKedisiplinanByShift(draft.kedisiplinan, shiftToCheck);
+                    }
+                    const draftTahsin = draft.tahsin || {};
+                    activeTahsinItems.forEach(item => {
+                        if (draftTahsin[item] !== undefined) {
+                            baseTahsin[item] = draftTahsin[item];
+                        }
+                    });
+                    if (draft.uasTulis !== undefined) baseUasTulis = draft.uasTulis;
+                    if (draft.uasLisan !== undefined) baseUasLisan = draft.uasLisan;
+                    if (draft.catatan !== undefined) baseCatatan = draft.catatan;
+                    if (draft.sakit !== undefined) baseSakit = draft.sakit;
+                    if (draft.izin !== undefined) baseIzin = draft.izin;
+                    if (draft.alpa !== undefined) baseAlpa = draft.alpa;
+                    if (draft.effectiveDays !== undefined) baseEffectiveDays = draft.effectiveDays;
+
+                    if (draft.tahfidzProgress) {
+                        draftVersionRef.current += 1;
+                        setRestoredTahfidz({ version: draftVersionRef.current, data: draft.tahfidzProgress });
+                        setTahfidzProgress(draft.tahfidzProgress);
+                        setTahfidzScore(calculateTahfidzAverage(draft.tahfidzProgress));
+                        initialTahfidzSnapshotRef.current = '__RESTORED__';
+                    } else {
+                        setRestoredTahfidz(null);
+                    }
+
+                    const formattedTime = draft.timestamp
+                        ? new Date(draft.timestamp).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+                        : 'sebelumnya';
+                    setRestoredDraftTime(formattedTime);
+                } else {
+                    localStorage.removeItem(draftKey);
+                }
+            } catch {
+                localStorage.removeItem(draftKey);
             }
         }
-    }, [akhlak, kedisiplinan, tahsin, uasTulis, uasLisan, catatan, tahfidzProgress, sakit, izin, alpa, effectiveDays, initialFormState, selectedStudentId, activeSemester]);
 
-    // Calculate Kehadiran Score automatically with fallback for effective days
+        if (!restoredFromDraft) {
+            setRestoredTahfidz(null);
+            setRestoredDraftTime(null);
+            if (!existingReport) {
+                setTahfidzScore(0);
+                setTahfidzProgress({});
+            }
+        }
+
+        setAkhlak(baseAkhlak);
+        setKedisiplinan(baseKedisiplinan);
+        setTahsin(baseTahsin);
+        setUasTulis(baseUasTulis);
+        setUasLisan(baseUasLisan);
+        setCatatan(baseCatatan);
+        setSakit(baseSakit);
+        setIzin(baseIzin);
+        setAlpa(baseAlpa);
+        setEffectiveDays(baseEffectiveDays);
+
+        const baseSnapshot = JSON.stringify({
+            akhlak: baseAkhlak,
+            kedisiplinan: baseKedisiplinan,
+            tahsin: baseTahsin,
+            uasTulis: baseUasTulis,
+            uasLisan: baseUasLisan,
+            catatan: baseCatatan,
+            sakit: baseSakit,
+            izin: baseIzin,
+            alpa: baseAlpa,
+            effectiveDays: baseEffectiveDays,
+        });
+        setInitialFormState(restoredFromDraft ? '__RESTORED_DRAFT__' : baseSnapshot);
+        setHasUnsavedChanges(restoredFromDraft);
+        setHydratedKey(`${selectedStudentId}::${activeSemester.id}`);
+    }, [existingReport, isLoadingReport, selectedStudentId, activeSemester, students, tahsinMasterList, discardTick]);
+
+    const handleDiscardDraft = useCallback(() => {
+        if (!selectedStudentId || !activeSemester) return;
+        const draftKey = `draft_raport_${selectedStudentId}_${activeSemester.id}`;
+        localStorage.removeItem(draftKey);
+        latestDraftPayloadRef.current = null;
+        setRestoredDraftTime(null);
+        setRestoredTahfidz(null);
+        initialTahfidzSnapshotRef.current = null;
+        setDiscardTick(t => t + 1);
+    }, [selectedStudentId, activeSemester]);
+
+    // Track form changes (hanya setelah form selesai load agar tidak menimpa draft)
     useEffect(() => {
+        if (!currentStudentKey || hydratedKey !== currentStudentKey || !initialFormState) return;
+        if (initialFormState === '__RESTORED_DRAFT__') {
+            setHasUnsavedChanges(true);
+            return;
+        }
+        const currentState = JSON.stringify({
+            akhlak,
+            kedisiplinan,
+            tahsin,
+            uasTulis,
+            uasLisan,
+            catatan,
+            sakit,
+            izin,
+            alpa,
+            effectiveDays
+        });
+        setHasUnsavedChanges(currentState !== initialFormState);
+    }, [akhlak, kedisiplinan, tahsin, uasTulis, uasLisan, catatan, sakit, izin, alpa, effectiveDays, initialFormState, currentStudentKey, hydratedKey]);
+
+    // Calculate Kehadiran Score automatically (hanya saat sudah terhidrasi)
+    useEffect(() => {
+        if (!currentStudentKey || hydratedKey !== currentStudentKey) return;
         const rawEff = typeof effectiveDays === 'string' ? parseInt(effectiveDays) || 0 : effectiveDays;
-        const effDays = rawEff > 0 ? rawEff : 120; // Fallback ke 120 hari jika belum diset lembaga
+        const effDays = rawEff > 0 ? rawEff : 120;
         const s = typeof sakit === 'string' ? parseInt(sakit) || 0 : sakit;
         const i = typeof izin === 'string' ? parseInt(izin) || 0 : izin;
         const a = typeof alpa === 'string' ? parseInt(alpa) || 0 : alpa;
 
-        // Formula Pengurangan: Sakit -1/hari, Izin -2/hari, Alpa -4/hari
-        const deduction = (s * 1) + (i * 2) + (a * 4);
-        const score = Math.max(10, Math.min(100, 100 - deduction)); // Minimum 10, Maksimum 100
+        const score = calculateAttendanceScore(effDays, s, i, a);
 
-        // Update kedisiplinan 'Kehadiran' jika berbeda
         if (kedisiplinan["Kehadiran"] !== score) {
             setKedisiplinan(prev => ({ ...prev, "Kehadiran": score }));
         }
-    }, [sakit, izin, alpa, effectiveDays]);
+    }, [sakit, izin, alpa, effectiveDays, currentStudentKey, hydratedKey]);
 
-    // Auto-save to localStorage
+    // Auto-save to localStorage (termasuk tahfidzProgress, dengan guard hydration + flush saat tutup tab)
     useEffect(() => {
-        if (selectedStudentId && activeSemester) {
-            const draftKey = `draft_raport_${selectedStudentId}_${activeSemester.id}`;
-            const draft = {
-                akhlak,
-                kedisiplinan,
-                tahsin,
-                uasTulis,
-                uasLisan,
-                catatan,
-                sakit,
-                izin,
-                alpa,
-                effectiveDays,
-                timestamp: new Date().toISOString()
-            };
-            localStorage.setItem(draftKey, JSON.stringify(draft));
+        if (!currentStudentKey || hydratedKey !== currentStudentKey || !selectedStudentId || !activeSemester) {
+            return;
         }
-    }, [akhlak, kedisiplinan, tahsin, uasTulis, uasLisan, catatan, sakit, izin, alpa, effectiveDays, selectedStudentId, activeSemester]);
+        if (!hasUnsavedChanges && !restoredDraftTime) {
+            return;
+        }
+
+        const draftKey = `draft_raport_${selectedStudentId}_${activeSemester.id}`;
+        const draft = {
+            isDirty: true,
+            akhlak,
+            kedisiplinan,
+            tahsin,
+            tahfidzProgress,
+            uasTulis,
+            uasLisan,
+            catatan,
+            sakit,
+            izin,
+            alpa,
+            effectiveDays,
+            timestamp: new Date().toISOString()
+        };
+        latestDraftPayloadRef.current = { key: draftKey, payload: draft };
+        localStorage.setItem(draftKey, JSON.stringify(draft));
+    }, [akhlak, kedisiplinan, tahsin, tahfidzProgress, uasTulis, uasLisan, catatan, sakit, izin, alpa, effectiveDays, selectedStudentId, activeSemester, currentStudentKey, hydratedKey, hasUnsavedChanges, restoredDraftTime]);
+
+    // Flush draft terakhir langsung sebelum tab ditutup / refresh
+    useEffect(() => {
+        const flushDraft = () => {
+            if (latestDraftPayloadRef.current) {
+                localStorage.setItem(
+                    latestDraftPayloadRef.current.key,
+                    JSON.stringify(latestDraftPayloadRef.current.payload)
+                );
+            }
+        };
+        window.addEventListener('beforeunload', flushDraft);
+        return () => {
+            flushDraft();
+            window.removeEventListener('beforeunload', flushDraft);
+        };
+    }, []);
 
     const selectedStudent = students?.find(s => s.id === selectedStudentId);
     // Priority: Halaqah Shift > Student Shift
@@ -474,12 +499,10 @@ export default function RaportInput() {
                 setKedisiplinan(prev => {
                     const next = { ...prev };
                     if (shouldHaveShalatBerjamaah) {
-                        // Add Shalat Berjamaah if missing
-                        next['Shalat Berjamaah'] = 10;
+                        next['Shalat Berjamaah'] = 85;
                     } else {
-                        // Remove Shalat Berjamaah if present
                         delete next['Shalat Berjamaah'];
-                        delete next['Sholat Berjamaah']; // Legacy
+                        delete next['Sholat Berjamaah'];
                     }
                     return next;
                 });
@@ -490,17 +513,20 @@ export default function RaportInput() {
     // Calculations
     const akhlakAvg = calculateAverage(akhlak);
 
-    const kedisiplinanForCalc = isShiftSiang
-        ? Object.fromEntries(Object.entries(kedisiplinan).filter(([key]) => key !== "Sholat Berjamaah"))
-        : kedisiplinan;
+    const kedisiplinanForCalc = filterKedisiplinanByShift(kedisiplinan, shiftToCheck);
     const kedisiplinanAvg = calculateAverage(kedisiplinanForCalc);
 
     const tahsinAvg = calculateAverage(tahsin);
+    const kognitifConfig = resolveHalaqahKognitifConfig(selectedStudent?.halaqah_data, settings);
 
-    // Calculate Kognitif Score (Dynamic Divisor)
+    // Calculate Kognitif Score sesuai komponen yang aktif di Halaqah
+    const kognitifBreakdown = getKognitifBreakdown(
+        { tahfidzScore, tahsinAvg, uasTulis, uasLisan },
+        kognitifConfig
+    );
     const kognitifScore = calculateKognitifScore(
         { tahfidzScore, tahsinAvg, uasTulis, uasLisan },
-        { showUasLisan: settings?.show_uas_lisan !== false }
+        { activeComponents: kognitifConfig }
     );
 
     const finalScore = calculateFinalScore(
@@ -527,26 +553,42 @@ export default function RaportInput() {
         }
     }, [tahsin]);
 
+    // Track Tahfidz changes into hasUnsavedChanges & draft (abaikan pemuatan awal dari DB)
+    const handleTahfidzProgressChange = useCallback((nextProgress: Record<string, { kb: number; kh: number }>) => {
+        setTahfidzProgress(nextProgress);
+        const serialized = JSON.stringify(nextProgress);
+        if (initialTahfidzSnapshotRef.current === null) {
+            initialTahfidzSnapshotRef.current = serialized;
+            return;
+        }
+        if (hydratedKey && hydratedKey === currentStudentKey && serialized !== initialTahfidzSnapshotRef.current) {
+            setHasUnsavedChanges(true);
+        }
+    }, [hydratedKey, currentStudentKey]);
+
     const saveMutation = useMutation({
         mutationFn: async () => {
             if (!selectedStudentId || !activeSemester) return;
+            if (kognitifConfig.tahfidz && !tahfidzHydrated) {
+                throw new Error('Data Tahfidz masih dimuat, silakan tunggu sebentar.');
+            }
 
             const payload = {
                 student_id: selectedStudentId,
                 semester_id: activeSemester.id,
                 akhlak,
-                kedisiplinan,
-                kognitif: { Tahsin: tahsin }, // Tahfidz stored separately now
-                uas_tulis: uasTulis,
-                uas_lisan: uasLisan,
+                kedisiplinan: kedisiplinanForCalc,
+                kognitif: kognitifConfig.tahsin ? { Tahsin: tahsin } : (existingReport?.kognitif || {}),
+                uas_tulis: kognitifConfig.uasTulis ? uasTulis : (existingReport?.uas_tulis || 0),
+                uas_lisan: kognitifConfig.uasLisan ? uasLisan : (existingReport?.uas_lisan || 0),
                 nilai_akhir_akhlak: akhlakAvg,
                 nilai_akhir_kedisiplinan: kedisiplinanAvg,
                 nilai_akhir_kognitif: kognitifScore,
                 catatan,
-                sakit,
-                izin,
-                alpa,
-                jumlah_hari_efektif: effectiveDays
+                sakit: Number(sakit) || 0,
+                izin: Number(izin) || 0,
+                alpa: Number(alpa) || 0,
+                jumlah_hari_efektif: Number(effectiveDays) || 120
             };
 
             let reportId = existingReport?.id;
@@ -559,23 +601,38 @@ export default function RaportInput() {
                 reportId = data.id;
             }
 
-            // Save Tahfidz Progress
-            if (reportId && Object.keys(tahfidzProgress).length > 0) {
-                const progressRecords = Object.entries(tahfidzProgress).map(([surahId, scores]) => ({
-                    report_card_id: reportId,
-                    student_id: selectedStudentId,
-                    semester_id: activeSemester.id,
-                    surah_id: surahId,
-                    kb: scores.kb,
-                    kh: scores.kh
-                }));
-
-                // Upsert progress
-                const { error: progressError } = await db
+            // Save & sinkronkan Tahfidz Progress bila Tahfidz aktif di halaqah
+            if (reportId && kognitifConfig.tahfidz) {
+                const activeSurahIds = Object.keys(tahfidzProgress);
+                const { data: existingRows } = await db
                     .from('tahfidz_progress')
-                    .upsert(progressRecords, { onConflict: 'report_card_id,surah_id' });
+                    .select('id, surah_id')
+                    .eq('report_card_id', reportId);
 
-                if (progressError) throw progressError;
+                const idsToDelete = (existingRows || [])
+                    .filter((r: any) => !activeSurahIds.includes(r.surah_id))
+                    .map((r: any) => r.id);
+
+                if (idsToDelete.length > 0) {
+                    await db.from('tahfidz_progress').delete().in('id', idsToDelete);
+                }
+
+                if (activeSurahIds.length > 0) {
+                    const progressRecords = Object.entries(tahfidzProgress).map(([surahId, scores]) => ({
+                        report_card_id: reportId,
+                        student_id: selectedStudentId,
+                        semester_id: activeSemester.id,
+                        surah_id: surahId,
+                        kb: scores.kb,
+                        kh: scores.kh
+                    }));
+
+                    const { error: progressError } = await db
+                        .from('tahfidz_progress')
+                        .upsert(progressRecords, { onConflict: 'report_card_id,surah_id' });
+
+                    if (progressError) throw progressError;
+                }
             }
         },
         onSuccess: () => {
@@ -584,6 +641,10 @@ export default function RaportInput() {
             if (selectedStudentId && activeSemester) {
                 localStorage.removeItem(`draft_raport_${selectedStudentId}_${activeSemester.id}`);
             }
+            latestDraftPayloadRef.current = null;
+            setRestoredDraftTime(null);
+            setRestoredTahfidz(null);
+            initialTahfidzSnapshotRef.current = JSON.stringify(tahfidzProgress);
 
             // Reset unsaved changes tracking
             setHasUnsavedChanges(false);
@@ -594,7 +655,6 @@ export default function RaportInput() {
                 uasTulis,
                 uasLisan,
                 catatan,
-                tahfidzProgress,
                 sakit,
                 izin,
                 alpa,
@@ -710,7 +770,7 @@ export default function RaportInput() {
                                     return true;
                                 })
                                 .map(s => (
-                                    <option key={s.id} value={s.id}>{s.nama} ({s.nis}) - Shift {s.shift || 'Sore'}</option>
+                                    <option key={s.id} value={s.id}>{s.nama} ({s.nis}) - Shift {s.halaqah_data?.shift || s.shift || 'Sore'}</option>
                                 ))
                             }
                         </select>
@@ -722,6 +782,27 @@ export default function RaportInput() {
                     )}
                 </CardContent>
             </Card>
+
+            {selectedStudentId && restoredDraftTime && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                    <div className="flex items-center gap-2">
+                        <Clock className="h-4 w-4 shrink-0 text-amber-600" />
+                        <span>
+                            <strong>Draft pengisian dipulihkan</strong> (tersimpan otomatis pukul {restoredDraftTime}). Nilai terakhir Anda tetap terjaga—lanjutkan pengisian lalu klik <strong>Simpan Raport</strong>.
+                        </span>
+                    </div>
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={handleDiscardDraft}
+                        className="border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+                    >
+                        <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                        Buang Draft
+                    </Button>
+                </div>
+            )}
 
             {selectedStudentId && (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -846,12 +927,10 @@ export default function RaportInput() {
 
                                                 const updated: Record<string, number> = {};
                                                 Object.keys(kedisiplinan).forEach(key => {
-                                                    // Skip Sholat Berjamaah for shift Siang
-                                                    if (isShiftSiang && key === "Sholat Berjamaah") {
-                                                        updated[key] = 0;
-                                                    } else {
-                                                        updated[key] = value;
+                                                    if (isShiftSiang && (key === "Shalat Berjamaah" || key === "Sholat Berjamaah")) {
+                                                        return;
                                                     }
+                                                    updated[key] = value;
                                                 });
                                                 setKedisiplinan(updated);
                                                 input.value = ''; // Clear input
@@ -870,12 +949,13 @@ export default function RaportInput() {
                             <div className="space-y-4">
                                 {Object.entries(kedisiplinan).map(([key, val]) => {
                                     const isKehadiran = key === "Kehadiran";
-                                    const isDisabled = (isShiftSiang && key === "Sholat Berjamaah") || isKehadiran;
+                                    const isShalatItem = key === "Shalat Berjamaah" || key === "Sholat Berjamaah";
+                                    const isDisabled = (isShiftSiang && isShalatItem) || isKehadiran;
                                     return (
                                         <div key={key} className={isDisabled ? 'opacity-50' : ''}>
                                             <ScoreInput
-                                                label={key + ((isShiftSiang && key === "Sholat Berjamaah") ? ' (Tidak dinilai - Shift Siang)' : isKehadiran ? ' (Otomatis)' : '')}
-                                                value={(isShiftSiang && key === "Sholat Berjamaah") ? 0 : val}
+                                                label={key + ((isShiftSiang && isShalatItem) ? ' (Tidak dinilai - Shift Siang)' : isKehadiran ? ' (Otomatis)' : '')}
+                                                value={(isShiftSiang && isShalatItem) ? 0 : val}
                                                 disabled={isDisabled}
                                                 onChange={(v) => !isDisabled && setKedisiplinan(prev => ({ ...prev, [key]: v }))}
                                             />
@@ -889,97 +969,137 @@ export default function RaportInput() {
                     {/* KOGNITIF */}
                     <Card className="lg:col-span-2">
                         <CardHeader>
-                            <CardTitle className="flex justify-between">
+                            <CardTitle className="flex justify-between items-center">
                                 Kognitif Qur'ani
                                 <span className="text-emerald-700 font-bold font-display">{formatScore(kognitifScore)}</span>
                             </CardTitle>
+                            {kognitifBreakdown.parts.length > 0 && (
+                                <p className="text-xs text-slate-500 font-normal mt-1">
+                                    Rumus aktif: (
+                                    {kognitifBreakdown.parts
+                                        .map(p => `${p.label} ${formatScore(p.value)}`)
+                                        .join(' + ')}
+                                    ) ÷ {kognitifBreakdown.parts.length} ={' '}
+                                    <span className="font-semibold text-slate-700">{formatScore(kognitifScore)}</span>
+                                </p>
+                            )}
                         </CardHeader>
                         <CardContent className="grid md:grid-cols-2 gap-8">
-                            <div className="space-y-4">
-                                <h4 className="font-semibold text-slate-800">Tahfidz (10-100)</h4>
-                                <TahfidzInput
-                                    studentId={selectedStudent?.id}
-                                    reportCardId={existingReport?.id}
-                                    onScoreChange={setTahfidzScore}
-                                    onProgressChange={setTahfidzProgress}
-                                />
-                            </div>
-                            <div className="space-y-6">
-                                <h4 className="font-semibold text-slate-800">Tahsin (10-100)</h4>
-
-                                {/* Bulk Input Tahsin */}
-                                <Card className="bg-emerald-50/70 border-emerald-200/80">
-                                    <CardHeader className="pb-2">
-                                        <CardTitle className="text-sm flex items-center gap-2">
-                                            <Plus className="h-4 w-4 text-emerald-600" />
-                                            Input Nilai Massal
-                                        </CardTitle>
-                                    </CardHeader>
-                                    <CardContent>
-                                        <div className="flex flex-col md:flex-row gap-4 items-end">
-                                            <div className="space-y-2 flex-1 w-full">
-                                                <label className="text-xs font-medium">Nilai (10-100)</label>
-                                                <input
-                                                    type="number"
-                                                    min="10"
-                                                    max="100"
-                                                    className="w-full rounded-md border border-input bg-white px-3 py-2 text-sm"
-                                                    placeholder="Contoh: 85"
-                                                    id="bulk-tahsin-input"
-                                                />
-                                            </div>
-                                            <Button
-                                                onClick={() => {
-                                                    const input = document.getElementById('bulk-tahsin-input') as HTMLInputElement;
-                                                    const value = parseInt(input.value);
-
-                                                    if (!value) {
-                                                        showAlert.warning('Peringatan', 'Mohon isi nilai terlebih dahulu');
-                                                        return;
-                                                    }
-                                                    if (value < 10 || value > 100) {
-                                                        showAlert.warning('Peringatan', 'Nilai harus antara 10-100');
-                                                        return;
-                                                    }
-
-                                                    const updated: Record<string, number> = {};
-                                                    Object.keys(tahsin).forEach(key => {
-                                                        updated[key] = value;
-                                                    });
-                                                    setTahsin(updated);
-                                                    input.value = ''; // Clear input
-                                                }}
-                                                className="w-full md:w-auto bg-emerald-600 hover:bg-emerald-700 text-white"
-                                            >
-                                                Terapkan ke Semua
-                                            </Button>
-                                        </div>
-                                        <p className="text-xs text-gray-600 mt-2">
-                                            * Nilai akan diterapkan ke semua aspek tahsin
-                                        </p>
-                                    </CardContent>
-                                </Card>
-
+                            {kognitifConfig.tahfidz ? (
                                 <div className="space-y-4">
-                                    {Object.entries(tahsin).map(([key, val]) => (
-                                        <ScoreInput
-                                            key={key}
-                                            label={key}
-                                            value={val}
-                                            onChange={(v) => setTahsin(prev => ({ ...prev, [key]: v }))}
-                                        />
-                                    ))}
+                                    <h4 className="font-semibold text-slate-800">Tahfidz (10-100)</h4>
+                                    <TahfidzInput
+                                        studentId={selectedStudent?.id}
+                                        reportCardId={existingReport?.id}
+                                        restoredProgress={restoredTahfidz}
+                                        onScoreChange={setTahfidzScore}
+                                        onProgressChange={handleTahfidzProgressChange}
+                                        onHydratedChange={setTahfidzHydrated}
+                                    />
                                 </div>
-                            </div>
-                            <div className="space-y-4 md:col-span-2 border-t pt-4">
-                                <h4 className="font-semibold">Ujian Akhir Semester (10-100)</h4>
-                                <div className="grid md:grid-cols-2 gap-4">
-                                    <ScoreInput label="UAS Tulis" value={uasTulis} onChange={setUasTulis} max={100} />
-                                    {settings?.show_uas_lisan !== false && (
-                                        <ScoreInput label="UAS Lisan" value={uasLisan} onChange={setUasLisan} max={100} />
-                                    )}
+                            ) : (
+                                <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 p-4 text-sm text-slate-500">
+                                    Penilaian <strong>Tahfidz</strong> dinonaktifkan untuk halaqah ini.
                                 </div>
-                            </div>
+                            )}
+                            {kognitifConfig.tahsin ? (
+                                <div className="space-y-6">
+                                    <h4 className="font-semibold text-slate-800">Tahsin (10-100)</h4>
+
+                                    {/* Bulk Input Tahsin */}
+                                    <Card className="bg-emerald-50/70 border-emerald-200/80">
+                                        <CardHeader className="pb-2">
+                                            <CardTitle className="text-sm flex items-center gap-2">
+                                                <Plus className="h-4 w-4 text-emerald-600" />
+                                                Input Nilai Massal
+                                            </CardTitle>
+                                        </CardHeader>
+                                        <CardContent>
+                                            <div className="flex flex-col md:flex-row gap-4 items-end">
+                                                <div className="space-y-2 flex-1 w-full">
+                                                    <label className="text-xs font-medium">Nilai (10-100)</label>
+                                                    <input
+                                                        type="number"
+                                                        min="10"
+                                                        max="100"
+                                                        className="w-full rounded-md border border-input bg-white px-3 py-2 text-sm"
+                                                        placeholder="Contoh: 85"
+                                                        id="bulk-tahsin-input"
+                                                    />
+                                                </div>
+                                                <Button
+                                                    onClick={() => {
+                                                        const input = document.getElementById('bulk-tahsin-input') as HTMLInputElement;
+                                                        const value = parseInt(input.value);
+
+                                                        if (!value) {
+                                                            showAlert.warning('Peringatan', 'Mohon isi nilai terlebih dahulu');
+                                                            return;
+                                                        }
+                                                        if (value < 10 || value > 100) {
+                                                            showAlert.warning('Peringatan', 'Nilai harus antara 10-100');
+                                                            return;
+                                                        }
+
+                                                        const updated: Record<string, number> = {};
+                                                        Object.keys(tahsin).forEach(key => {
+                                                            updated[key] = value;
+                                                        });
+                                                        setTahsin(updated);
+                                                        input.value = ''; // Clear input
+                                                    }}
+                                                    className="w-full md:w-auto bg-emerald-600 hover:bg-emerald-700 text-white"
+                                                >
+                                                    Terapkan ke Semua
+                                                </Button>
+                                            </div>
+                                            <p className="text-xs text-gray-600 mt-2">
+                                                * Nilai akan diterapkan ke semua aspek tahsin
+                                            </p>
+                                        </CardContent>
+                                    </Card>
+
+                                    <div className="space-y-4">
+                                        {Object.keys(tahsin).length > 0 ? (
+                                            Object.entries(tahsin).map(([key, val]) => (
+                                                <ScoreInput
+                                                    key={key}
+                                                    label={key}
+                                                    value={val}
+                                                    onChange={(v) => setTahsin(prev => ({ ...prev, [key]: v }))}
+                                                />
+                                            ))
+                                        ) : (
+                                            <div className="rounded-lg border border-dashed border-amber-300 bg-amber-50/70 p-4 text-sm text-amber-800">
+                                                Belum ada materi Tahsin aktif untuk halaqah ini. Silakan tambahkan/atur di menu{' '}
+                                                <Link to="/tahsin" className="underline font-semibold">Data Tahsin</Link>.
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            ) : (
+                                <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 p-4 text-sm text-slate-500">
+                                    Penilaian <strong>Tahsin</strong> dinonaktifkan untuk halaqah ini.
+                                </div>
+                            )}
+                            {(kognitifConfig.uasTulis || kognitifConfig.uasLisan) && (
+                                <div className="space-y-4 md:col-span-2 border-t pt-4">
+                                    <h4 className="font-semibold">Ujian Akhir Semester (10-100)</h4>
+                                    <div className="grid md:grid-cols-2 gap-4">
+                                        {kognitifConfig.uasTulis && (
+                                            <ScoreInput label="UAS Tulis" value={uasTulis} onChange={setUasTulis} max={100} />
+                                        )}
+                                        {kognitifConfig.uasLisan && (
+                                            <ScoreInput
+                                                label={!kognitifConfig.tahsin ? 'UAS Lisan (Tahsin Keseluruhan)' : 'UAS Lisan'}
+                                                value={uasLisan}
+                                                onChange={setUasLisan}
+                                                max={100}
+                                            />
+                                        )}
+                                    </div>
+                                </div>
+                            )}
                         </CardContent>
                     </Card>
 
@@ -1072,7 +1192,10 @@ export default function RaportInput() {
                                 />
                             </div>
 
-                            <div className="mt-6 flex justify-end">
+                            <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+                                <span className="text-xs text-slate-500">
+                                    Auto-save draft aktif · Anda bisa klik <strong>Simpan Raport</strong> kapan saja meski nilai belum terisi penuh.
+                                </span>
                                 <Button size="lg" onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
                                     <Save className="mr-2 h-4 w-4" /> Simpan Raport
                                 </Button>

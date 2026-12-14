@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { tursoClient as db } from '../../lib/turso-client';
@@ -6,12 +6,15 @@ import type { ReportCard, SettingsLembaga, Student, Semester, AcademicYear, Tahf
 
 import { PrintSettings } from '../../components/raport/PrintSettings';
 import { RaportTemplate } from '../../components/raport/RaportTemplate';
+import { deduplicateTahfidzProgress } from '../../utils/grading';
+import { getStoredPrintTheme, resolveInitialPrintTheme, saveStoredPrintTheme } from '../../utils/printTheme';
 
 
 
 export default function RaportPrint() {
     const { id } = useParams<{ id: string }>();
-    const [theme, setTheme] = useState('black');
+    const [theme, setTheme] = useState<string>(() => getStoredPrintTheme() ?? 'black');
+    const lastSyncedSettingsThemeRef = useRef<string | undefined>(undefined);
     const [size, setSize] = useState<'A4' | 'F4'>('A4');
     const [breakBeforeKognitif, setBreakBeforeKognitif] = useState(false);
     const [breakBeforeTahsin, setBreakBeforeTahsin] = useState(false);
@@ -31,8 +34,8 @@ export default function RaportPrint() {
             if (std?.halaqah_id) {
                 const { data: hal } = await db.from('halaqah').select('*').eq('id', std.halaqah_id).single();
                 if (hal) {
-                    if (hal.teacher_id) {
-                        const { data: guru } = await db.from('users').select('*').eq('id', hal.teacher_id).single();
+                    if (hal.guru_id) {
+                        const { data: guru } = await db.from('users').select('*').eq('id', hal.guru_id).maybeSingle();
                         hal.guru = guru;
                     }
                     report.student.halaqah_data = hal;
@@ -47,12 +50,13 @@ export default function RaportPrint() {
                 report.semester.academic_year = ay;
             }
 
-            // Fetch tahfidz progress & surah
+            // Fetch tahfidz progress & surah (deduplikat per surah_id)
             const { data: tp } = await db.from('tahfidz_progress').select('*').eq('report_card_id', report.id);
-            if (tp && tp.length > 0) {
-                const surahIds = tp.map((t: any) => t.surah_id).filter(Boolean);
+            const uniqueTp = deduplicateTahfidzProgress(tp || []);
+            if (uniqueTp.length > 0) {
+                const surahIds = uniqueTp.map((t: any) => t.surah_id).filter(Boolean);
                 const { data: surahs } = await db.from('surah_master').select('*').in('id', surahIds);
-                report.tahfidz_progress = tp.map((t: any) => ({
+                report.tahfidz_progress = uniqueTp.map((t: any) => ({
                     ...t,
                     surah: surahs?.find((s: any) => s.id === t.surah_id)
                 }));
@@ -71,19 +75,18 @@ export default function RaportPrint() {
     const { data: settings, refetch: refetchSettings } = useQuery({
         queryKey: ['settings'],
         queryFn: async () => {
-            const { data } = await db.from('settings_lembaga').select('*').single();
-            return data as SettingsLembaga;
+            const { data } = await db.from('settings_lembaga').select('*').maybeSingle();
+            return data as SettingsLembaga | null;
         }
     });
 
-    // Fetch active Tahsin items from database
+    // Fetch all Tahsin master items (dibutuhkan untuk resolusi urutan & status aktif per halaqah)
     const { data: tahsinMasterItems } = useQuery({
-        queryKey: ['tahsin_master_active'],
+        queryKey: ['tahsin_master_all'],
         queryFn: async () => {
             const { data } = await db
                 .from('tahsin_master')
                 .select('*')
-                .eq('is_active', true)
                 .order('urutan');
             return data as TahsinMaster[];
         }
@@ -112,6 +115,16 @@ export default function RaportPrint() {
         }
     }, [isLoading, report]);
 
+    useEffect(() => {
+        const incoming = settings?.print_theme;
+        if (incoming && incoming !== lastSyncedSettingsThemeRef.current) {
+            lastSyncedSettingsThemeRef.current = incoming;
+            const normalized = resolveInitialPrintTheme(incoming);
+            setTheme(normalized);
+            saveStoredPrintTheme(normalized);
+        }
+    }, [settings?.print_theme]);
+
     if (isLoading) return <div className="p-10">Loading...</div>;
     if (error) return <div className="p-10 text-red-600">Error: {(error as Error).message}</div>;
     if (!report || !settings) return <div className="p-10">Data not found</div>;
@@ -127,6 +140,7 @@ export default function RaportPrint() {
             <PrintSettings
                 settings={settings}
                 teacher={guruPembimbing}
+                theme={theme}
                 onSettingsChange={() => {
                     refetchSettings();
                     refetch();
