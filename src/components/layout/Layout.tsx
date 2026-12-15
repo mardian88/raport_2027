@@ -237,15 +237,15 @@ export default function Layout() {
     );
 
     return (
-        <div className="flex h-screen bg-slate-50/70 text-slate-900 font-sans">
+        <div className="flex h-screen bg-slate-50/70 text-slate-900 font-sans print:h-auto print:block print:bg-white">
             {/* Desktop Sidebar */}
-            <aside className="hidden w-64 flex-col border-r border-slate-200/80 bg-white md:flex">
+            <aside className="hidden w-64 flex-col border-r border-slate-200/80 bg-white md:flex print:hidden">
                 {renderNavContent()}
             </aside>
 
             {/* Mobile Drawer (Backdrop + Slide-over) */}
             {mobileOpen && (
-                <div className="fixed inset-0 z-50 flex md:hidden">
+                <div className="fixed inset-0 z-50 flex md:hidden print:hidden">
                     <div
                         className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs transition-opacity"
                         onClick={() => setMobileOpen(false)}
@@ -257,9 +257,9 @@ export default function Layout() {
             )}
 
             {/* Content Area */}
-            <div className="flex flex-1 flex-col overflow-hidden">
+            <div className="flex flex-1 flex-col overflow-hidden print:block print:overflow-visible">
                 {/* Mobile Header Bar */}
-                <header className="flex h-16 items-center justify-between border-b border-slate-200/80 bg-white px-4 md:hidden">
+                <header className="flex h-16 items-center justify-between border-b border-slate-200/80 bg-white px-4 md:hidden print:hidden">
                     <div className="flex items-center gap-2.5">
                         <button
                             onClick={() => setMobileOpen(true)}
@@ -283,8 +283,8 @@ export default function Layout() {
                 </header>
 
                 {/* Main Content Body */}
-                <main id="main-content" className="flex-1 overflow-auto">
-                    <div className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8">
+                <main id="main-content" className="flex-1 overflow-auto print:overflow-visible">
+                    <div className="mx-auto max-w-7xl p-4 sm:p-6 lg:p-8 print:p-0 print:max-w-none">
                         <Outlet />
                     </div>
                 </main>

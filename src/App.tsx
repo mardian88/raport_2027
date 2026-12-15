@@ -16,6 +16,7 @@ import LegerNilai from './pages/raport/LegerNilai';
 import Peringkat from './pages/raport/Peringkat';
 import RaportPrint from './pages/raport/RaportPrint';
 import RaportPrintBlank from './pages/raport/RaportPrintBlank';
+import LegerPrint from './pages/raport/LegerPrint';
 import AttendanceImport from './pages/raport/AttendanceImport';
 
 import Dashboard from './pages/dashboard/Dashboard';
@@ -34,6 +35,7 @@ function App() {
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/print/blank" element={<RaportPrintBlank />} />
+            <Route path="/print/leger" element={<LegerPrint />} />
             <Route path="/print/:id" element={<RaportPrint />} />
             <Route element={<Layout />}>
               <Route path="/" element={<Dashboard />} />

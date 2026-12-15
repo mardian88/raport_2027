@@ -23,12 +23,16 @@ interface PrintSettingsProps {
     onSettingsChange: () => void;
     onThemeChange: (theme: string) => void;
     onSizeChange: (size: 'A4' | 'F4') => void;
-    breakBeforeKognitif: boolean;
-    setBreakBeforeKognitif: (value: boolean) => void;
-    breakBeforeTahsin: boolean;
-    setBreakBeforeTahsin: (value: boolean) => void;
-    breakBeforeUAS: boolean;
-    setBreakBeforeUAS: (value: boolean) => void;
+    orientation?: 'portrait' | 'landscape';
+    onOrientationChange?: (orientation: 'portrait' | 'landscape') => void;
+    showPageBreaks?: boolean;
+    showKopAndAssets?: boolean;
+    breakBeforeKognitif?: boolean;
+    setBreakBeforeKognitif?: (value: boolean) => void;
+    breakBeforeTahsin?: boolean;
+    setBreakBeforeTahsin?: (value: boolean) => void;
+    breakBeforeUAS?: boolean;
+    setBreakBeforeUAS?: (value: boolean) => void;
 }
 
 export function PrintSettings({
@@ -38,11 +42,15 @@ export function PrintSettings({
     onSettingsChange,
     onThemeChange,
     onSizeChange,
-    breakBeforeKognitif,
+    orientation,
+    onOrientationChange,
+    showPageBreaks = true,
+    showKopAndAssets = true,
+    breakBeforeKognitif = false,
     setBreakBeforeKognitif,
-    breakBeforeTahsin,
+    breakBeforeTahsin = false,
     setBreakBeforeTahsin,
-    breakBeforeUAS,
+    breakBeforeUAS = false,
     setBreakBeforeUAS
 }: PrintSettingsProps) {
     const [isOpen, setIsOpen] = useState(false);
@@ -370,6 +378,27 @@ export function PrintSettings({
                                 </Button>
                             </div>
                         </div>
+                        {onOrientationChange && (
+                            <div>
+                                <Label className="text-xs mb-2 block">Orientasi Halaman</Label>
+                                <div className="flex gap-2">
+                                    <Button
+                                        variant={orientation !== 'landscape' ? 'default' : 'outline'}
+                                        size="sm"
+                                        onClick={() => onOrientationChange('portrait')}
+                                    >
+                                        Portrait (Tegak)
+                                    </Button>
+                                    <Button
+                                        variant={orientation === 'landscape' ? 'default' : 'outline'}
+                                        size="sm"
+                                        onClick={() => onOrientationChange('landscape')}
+                                    >
+                                        Landscape (Mendatar)
+                                    </Button>
+                                </div>
+                            </div>
+                        )}
                         <div className="pt-2 border-t">
                             <Button
                                 className="w-full"
@@ -386,52 +415,55 @@ export function PrintSettings({
                 </Card>
 
                 {/* PAGE BREAK SETTINGS */}
-                <Card>
-                    <CardHeader className="pb-3">
-                        <CardTitle className="text-sm font-medium flex items-center gap-2">
-                            <FileText className="h-4 w-4" /> Pengaturan Halaman
-                        </CardTitle>
-                    </CardHeader>
-                    <CardContent className="space-y-3">
-                        <div className="space-y-2">
-                            <Label className="text-xs font-semibold">Halaman Baru Sebelum:</Label>
+                {showPageBreaks && setBreakBeforeKognitif && setBreakBeforeTahsin && setBreakBeforeUAS && (
+                    <Card>
+                        <CardHeader className="pb-3">
+                            <CardTitle className="text-sm font-medium flex items-center gap-2">
+                                <FileText className="h-4 w-4" /> Pengaturan Halaman
+                            </CardTitle>
+                        </CardHeader>
+                        <CardContent className="space-y-3">
                             <div className="space-y-2">
-                                <label className="flex items-center gap-2 cursor-pointer">
-                                    <input
-                                        type="checkbox"
-                                        checked={breakBeforeKognitif}
-                                        onChange={(e) => setBreakBeforeKognitif(e.target.checked)}
-                                        className="w-4 h-4"
-                                    />
-                                    <span className="text-xs">C. Kognitif Qur'ani</span>
-                                </label>
-                                <label className="flex items-center gap-2 cursor-pointer">
-                                    <input
-                                        type="checkbox"
-                                        checked={breakBeforeTahsin}
-                                        onChange={(e) => setBreakBeforeTahsin(e.target.checked)}
-                                        className="w-4 h-4"
-                                    />
-                                    <span className="text-xs">2. Tahsin</span>
-                                </label>
-                                <label className="flex items-center gap-2 cursor-pointer">
-                                    <input
-                                        type="checkbox"
-                                        checked={breakBeforeUAS}
-                                        onChange={(e) => setBreakBeforeUAS(e.target.checked)}
-                                        className="w-4 h-4"
-                                    />
-                                    <span className="text-xs">3. Ujian Akhir Semester</span>
-                                </label>
+                                <Label className="text-xs font-semibold">Halaman Baru Sebelum:</Label>
+                                <div className="space-y-2">
+                                    <label className="flex items-center gap-2 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={breakBeforeKognitif}
+                                            onChange={(e) => setBreakBeforeKognitif(e.target.checked)}
+                                            className="w-4 h-4"
+                                        />
+                                        <span className="text-xs">C. Kognitif Qur'ani</span>
+                                    </label>
+                                    <label className="flex items-center gap-2 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={breakBeforeTahsin}
+                                            onChange={(e) => setBreakBeforeTahsin(e.target.checked)}
+                                            className="w-4 h-4"
+                                        />
+                                        <span className="text-xs">2. Tahsin</span>
+                                    </label>
+                                    <label className="flex items-center gap-2 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={breakBeforeUAS}
+                                            onChange={(e) => setBreakBeforeUAS(e.target.checked)}
+                                            className="w-4 h-4"
+                                        />
+                                        <span className="text-xs">3. Ujian Akhir Semester</span>
+                                    </label>
+                                </div>
+                                <p className="text-[10px] text-gray-500 mt-2">
+                                    * Centang untuk memulai bagian di halaman baru saat mencetak
+                                </p>
                             </div>
-                            <p className="text-[10px] text-gray-500 mt-2">
-                                * Centang untuk memulai bagian di halaman baru saat mencetak
-                            </p>
-                        </div>
-                    </CardContent>
-                </Card>
+                        </CardContent>
+                    </Card>
+                )}
 
                 {/* KOP SETTINGS */}
+                {showKopAndAssets && (
                 <Card>
                     <CardHeader className="pb-3">
                         <CardTitle className="text-sm font-medium flex items-center gap-2">
@@ -460,8 +492,10 @@ export function PrintSettings({
                         </Button>
                     </CardContent>
                 </Card>
+                )}
 
                 {/* UPLOADS */}
+                {showKopAndAssets && (
                 <Card>
                     <CardHeader className="pb-3">
                         <CardTitle className="text-sm font-medium flex items-center gap-2">
@@ -560,6 +594,7 @@ export function PrintSettings({
                         </div>
                     </CardContent>
                 </Card>
+                )}
             </div>
         </div>
     );

@@ -5,50 +5,29 @@ import { tursoClient as db } from '../../lib/turso-client';
 import { Card, CardContent } from '../../components/ui/card';
 import { Label } from '../../components/ui/label';
 import { Button } from '../../components/ui/button';
-import { Download, ArrowUpDown, ArrowUp, ArrowDown, ExternalLink, FileSpreadsheet, Filter } from 'lucide-react';
+import { Download, ArrowUpDown, ArrowUp, ArrowDown, ExternalLink, FileSpreadsheet, Filter, Printer } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
-import type { Halaqah, Semester, TahsinMaster, TeacherAssignment } from '../../types';
+import type { Halaqah, Semester, Student, TahsinMaster, TeacherAssignment } from '../../types';
+import { getPredikat } from '../../utils/grading';
 import {
-    formatScore,
-    calculateFinalScore,
-    calculateAverage,
-    calculateTahfidzAverage,
-    calculateKognitifScore,
-    filterKedisiplinanByShift,
-    resolveActiveTahsinItems,
-    resolveHalaqahKognitifConfig,
-    getPredikat,
-    DEFAULT_WEIGHTS,
-} from '../../utils/grading';
+    computeLegerRows,
+    computeLegerStats,
+    sortLegerRows,
+    type LegerRow,
+    type LegerSortConfig,
+} from '../../utils/leger';
 import { useToast } from '../../components/ui/use-toast';
 import { EmptyState } from '../../components/raport/EmptyState';
 import { SkeletonTable } from '../../components/raport/Skeleton';
 import { PageHeader } from '../../components/raport/PageHeader';
 import { ScoreCell, MiniBarChart } from '../../components/raport/ScoreCell';
 
-interface LegerRow {
-    student_id: string;
-    student_name: string;
-    nis: string;
-    halaqah_name: string;
-    halaqah_id: string;
-    nilai_akhir_akhlak: number;
-    nilai_akhir_kedisiplinan: number;
-    nilai_akhir_kognitif: number;
-    nilai_akhir_total: number;               // dihitung lokal oleh calculateFinalScore
-}
-
-type SortConfig = {
-    key: keyof LegerRow;
-    direction: 'asc' | 'desc';
-} | null;
-
 export default function LegerNilai() {
     const { toast } = useToast();
     const { session } = useAuth();
     const [selectedHalaqahId, setSelectedHalaqahId] = useState<string>('');
-    const [sortConfig, setSortConfig] = useState<SortConfig>(null);
+    const [sortConfig, setSortConfig] = useState<LegerSortConfig>(null);
     const [isInitialized, setIsInitialized] = useState(false);
 
     // Fetch teacher assignments (for guru role)
@@ -136,145 +115,44 @@ export default function LegerNilai() {
             
             // Fetch halaqah
             const halaqahIds = students?.map((s: any) => s.halaqah_id).filter(Boolean) || [];
-            const { data: halaqahs } = await db.from('halaqah').select('*').in('id', halaqahIds);
+            const { data: halaqahs } =
+                halaqahIds.length > 0
+                    ? await db.from('halaqah').select('*').in('id', halaqahIds)
+                    : { data: [] };
 
-            const weights = settings
-                ? {
-                      bobot_akhlak: settings.bobot_akhlak,
-                      bobot_kedisiplinan: settings.bobot_kedisiplinan,
-                      bobot_kognitif: settings.bobot_kognitif,
-                  }
-                : DEFAULT_WEIGHTS;
-
-            // Stitch them together
-            const formattedData = rc
-                .map((row: any) => {
-                    const student = students?.find((s: any) => s.id === row.student_id);
-                    if (student) {
-                        student.halaqah_data = halaqahs?.find((h: any) => h.id === student.halaqah_id);
-                    }
-                    return {
-                        ...row,
-                        students: student
-                    };
-                })
-                .filter((row: any) => {
-                    const student = row.students;
-                    if (!student?.is_active) return false;
-                    if (selectedHalaqahId) return student.halaqah_id === selectedHalaqahId;
-                    if (assignedHalaqahIds.length > 0) return assignedHalaqahIds.includes(student.halaqah_id);
-                    return true;
-                })
-                .map((row: any): LegerRow => {
-                    const student = row.students;
-                    const halaqah = student?.halaqah_data;
-                    const shift = halaqah?.shift || student?.shift;
-                    const kognitifConfig = resolveHalaqahKognitifConfig(halaqah, settings);
-
-                    const nilaiAkhlak = Object.keys(row.akhlak || {}).length > 0
-                        ? calculateAverage(row.akhlak)
-                        : (row.nilai_akhir_akhlak || 0);
-
-                    const cleanKed = filterKedisiplinanByShift(row.kedisiplinan || {}, shift);
-                    const nilaiKed = Object.keys(cleanKed).length > 0
-                        ? calculateAverage(cleanKed)
-                        : (row.nilai_akhir_kedisiplinan || 0);
-
-                    const tp = row.tahfidz_progress || [];
-                    const tahfidzAvg = tp.length > 0
-                        ? calculateTahfidzAverage(tp)
-                        : (row.kognitif?.Tahfidz ? calculateAverage(row.kognitif.Tahfidz) : 0);
-
-                    const tahsinScores = row.kognitif?.Tahsin || {};
-                    const activeTahsinItems = resolveActiveTahsinItems(halaqah, tahsinMasterList);
-                    const filteredTahsin: Record<string, number> = {};
-                    activeTahsinItems.forEach(item => {
-                        if (tahsinScores[item] !== undefined) {
-                            filteredTahsin[item] = tahsinScores[item];
-                        }
-                    });
-                    const tahsinAvg = Object.keys(filteredTahsin).length > 0
-                        ? calculateAverage(filteredTahsin)
-                        : calculateAverage(tahsinScores);
-
-                    const hasRawKog =
-                        tp.length > 0 ||
-                        Object.keys(tahsinScores).length > 0 ||
-                        (row.uas_tulis || 0) > 0 ||
-                        (row.uas_lisan || 0) > 0;
-
-                    const nilaiKognitif = hasRawKog
-                        ? calculateKognitifScore(
-                              {
-                                  tahfidzScore: tahfidzAvg,
-                                  tahsinAvg,
-                                  uasTulis: row.uas_tulis || 0,
-                                  uasLisan: row.uas_lisan || 0,
-                              },
-                              { activeComponents: kognitifConfig }
-                          )
-                        : (row.nilai_akhir_kognitif || 0);
-
-                    return {
-                        student_id: row.student_id,
-                        student_name: student?.nama || '-',
-                        nis: student?.nis || '-',
-                        halaqah_id: student?.halaqah_id || '',
-                        halaqah_name: halaqah?.nama || '-',
-                        nilai_akhir_akhlak: nilaiAkhlak,
-                        nilai_akhir_kedisiplinan: nilaiKed,
-                        nilai_akhir_kognitif: nilaiKognitif,
-                        nilai_akhir_total: calculateFinalScore(nilaiAkhlak, nilaiKed, nilaiKognitif, weights),
-                    };
-                });
-
-            return formattedData;
+            return computeLegerRows({
+                reportCards: rc,
+                students: (students || []) as Student[],
+                halaqahs: (halaqahs || []) as Halaqah[],
+                settings,
+                tahsinMasterList,
+                selectedHalaqahId,
+                assignedHalaqahIds,
+            });
         }
     });
 
     // Statistik agregat
-    const stats = useMemo(() => {
-        if (!legerData || legerData.length === 0) return null;
-        const n = legerData.length;
-        const avgTotal = legerData.reduce((acc, r) => acc + r.nilai_akhir_total, 0) / n;
-        const avgAkh = legerData.reduce((acc, r) => acc + r.nilai_akhir_akhlak, 0) / n;
-        const avgKed = legerData.reduce((acc, r) => acc + r.nilai_akhir_kedisiplinan, 0) / n;
-        const avgKog = legerData.reduce((acc, r) => acc + r.nilai_akhir_kognitif, 0) / n;
-        return {
-            total: n,
-            avgTotal,
-            avgAkh,
-            avgKed,
-            avgKog,
-            distribution: (legerData || []).reduce((acc: Record<string, number>, r: any) => {
-                const grade = getPredikat(r.nilai_akhir_total, settings?.skala_penilaian);
-                acc[grade] = (acc[grade] || 0) + 1;
-                return acc;
-            }, {} as Record<string, number>)
-        };
-    }, [legerData, settings]);
+    const stats = useMemo(
+        () => computeLegerStats(legerData || [], settings?.skala_penilaian),
+        [legerData, settings]
+    );
 
-    const sortedData = useMemo(() => {
-        if (!legerData) return [];
-        if (!sortConfig) return legerData;
+    const sortedData = useMemo(
+        () => sortLegerRows(legerData || [], sortConfig),
+        [legerData, sortConfig]
+    );
 
-        return [...legerData].sort((a, b) => {
-            const aValue = a[sortConfig.key];
-            const bValue = b[sortConfig.key];
-
-            if (typeof aValue === 'string' && typeof bValue === 'string') {
-                return sortConfig.direction === 'asc'
-                    ? aValue.localeCompare(bValue)
-                    : bValue.localeCompare(aValue);
-            }
-
-            const numA = Number(aValue);
-            const numB = Number(bValue);
-            if (numA < numB) return sortConfig.direction === 'asc' ? -1 : 1;
-            if (numA > numB) return sortConfig.direction === 'asc' ? 1 : -1;
-            return 0;
-        });
-    }, [legerData, sortConfig]);
+    const printLegerUrl = useMemo(() => {
+        const params = new URLSearchParams();
+        if (selectedHalaqahId) params.set('halaqah', selectedHalaqahId);
+        if (sortConfig) {
+            params.set('sortKey', sortConfig.key);
+            params.set('sortDir', sortConfig.direction);
+        }
+        const qs = params.toString();
+        return qs ? `/print/leger?${qs}` : '/print/leger';
+    }, [selectedHalaqahId, sortConfig]);
 
     const handleSort = (key: keyof LegerRow) => {
         setSortConfig((current) => {
@@ -366,14 +244,29 @@ export default function LegerNilai() {
                     </span>
                 }
                 actions={
-                    <Button
-                        variant="outline"
-                        onClick={handleExport}
-                        className="gap-2 border-ink-200 hover:bg-ink-50 hover:border-ink-300"
-                    >
-                        <Download className="h-4 w-4" />
-                        Export Excel (.xlsx)
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                        {sortedData.length === 0 ? (
+                            <Button variant="default" disabled className="gap-2">
+                                <Printer className="h-4 w-4" />
+                                Cetak Leger
+                            </Button>
+                        ) : (
+                            <Button asChild variant="default" className="gap-2">
+                                <Link to={printLegerUrl} target="_blank">
+                                    <Printer className="h-4 w-4" />
+                                    Cetak Leger
+                                </Link>
+                            </Button>
+                        )}
+                        <Button
+                            variant="outline"
+                            onClick={handleExport}
+                            className="gap-2 border-ink-200 hover:bg-ink-50 hover:border-ink-300"
+                        >
+                            <Download className="h-4 w-4" />
+                            Export Excel (.xlsx)
+                        </Button>
+                    </div>
                 }
             />
 

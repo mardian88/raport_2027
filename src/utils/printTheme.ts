@@ -169,17 +169,22 @@ export function buildPrintPageCss(options: {
     namaLembaga?: string | null;
     year?: number;
     size?: 'A4' | 'F4';
+    orientation?: 'portrait' | 'landscape';
+    margin?: string;
+    extraPrintCss?: string;
 }): string {
     const copyrightText = escapeCssStringContent(
         buildPrintCopyrightText(options.namaLembaga, options.year)
     );
     const pageSize = options.size === 'F4' ? '215mm 330mm' : 'A4';
+    const orientation = options.orientation === 'landscape' ? 'landscape' : 'portrait';
+    const pageMargin = options.margin || '10mm';
 
     return `
         @media print {
             @page {
-                size: ${pageSize} portrait;
-                margin: 10mm;
+                size: ${pageSize} ${orientation};
+                margin: ${pageMargin};
 
                 @top-left {
                     content: "";
@@ -211,6 +216,7 @@ export function buildPrintPageCss(options: {
                     vertical-align: middle;
                 }
             }
+            ${options.extraPrintCss || ''}
         }
     `;
 }
