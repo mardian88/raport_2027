@@ -96,9 +96,22 @@ export default function Students() {
 
     const saveMutation = useMutation({
         mutationFn: async (data: Partial<Student>) => {
+            const trimmedNama = (data.nama || '').trim();
+            if (!trimmedNama) {
+                throw new Error('Nama lengkap santri wajib diisi.');
+            }
+
+            // Bangun payload eksplisit sesuai kolom tabel students (hindari mengirim field relasi seperti halaqah_data)
             const payload = {
-                ...data,
+                nama: trimmedNama,
+                nis: data.nis ? String(data.nis).trim() || null : null,
                 halaqah_id: data.halaqah_id || null,
+                nama_orang_tua: data.nama_orang_tua ? String(data.nama_orang_tua).trim() || null : null,
+                shift: data.shift || 'Sore',
+                jenis_kelamin: data.jenis_kelamin || null,
+                tanggal_lahir: data.tanggal_lahir || null,
+                is_active: data.is_active !== false,
+                updated_at: new Date().toISOString(),
             };
 
             if (isEditing?.id) {
@@ -113,10 +126,28 @@ export default function Students() {
             }
         },
         onSuccess: () => {
+            const wasEditing = Boolean(isEditing?.id);
             queryClient.invalidateQueries({ queryKey: ['students'] });
+            queryClient.invalidateQueries({ queryKey: ['attendance_import_students'] });
+            queryClient.invalidateQueries({ queryKey: ['leger'] });
             setIsFormOpen(false);
             setIsEditing(null);
             setFormData({});
+            toast({
+                title: 'Berhasil',
+                description: wasEditing ? 'Data santri berhasil diperbarui.' : 'Santri baru berhasil ditambahkan.',
+            });
+        },
+        onError: (error: any) => {
+            const rawMsg = error?.message || 'Terjadi kesalahan saat menyimpan data santri.';
+            const friendlyMsg = rawMsg.includes('UNIQUE constraint failed: students.nis')
+                ? 'NIS sudah digunakan oleh santri lain.'
+                : rawMsg;
+            toast({
+                variant: 'destructive',
+                title: 'Gagal Menyimpan Data Santri',
+                description: friendlyMsg,
+            });
         },
     });
 
@@ -145,10 +176,18 @@ export default function Students() {
     const handleEdit = (student: Student) => {
         setIsEditing(student);
         setFormData({
-            ...student,
-            halaqah_id: student.halaqah_id || ''
+            id: student.id,
+            nama: student.nama || '',
+            nis: student.nis || '',
+            halaqah_id: student.halaqah_id || '',
+            nama_orang_tua: student.nama_orang_tua || '',
+            shift: student.shift || 'Sore',
+            jenis_kelamin: student.jenis_kelamin,
+            tanggal_lahir: student.tanggal_lahir,
+            is_active: student.is_active,
         });
         setIsFormOpen(true);
+        document.getElementById('main-content')?.scrollTo({ top: 0, behavior: 'smooth' });
     };
 
     const handleDelete = async (id: string) => {
