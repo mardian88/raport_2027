@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import * as XLSX from 'xlsx';
 import { tursoClient as db } from '../../lib/turso-client';
 import { Card, CardContent } from '../../components/ui/card';
 import { Label } from '../../components/ui/label';
@@ -306,38 +307,37 @@ export default function LegerNilai() {
             return;
         }
 
-        const headers = [
-            "No", "Nama Santri", "NIS", "Halaqah",
-            "Nilai Akhlak", "Nilai Kedisiplinan", "Nilai Kognitif",
-            "Nilai Akhir", "Predikat"
+        const excelRows = sortedData.map((row, index) => ({
+            No: index + 1,
+            'Nama Santri': row.student_name,
+            NIS: row.nis || '',
+            Halaqah: row.halaqah_name || '-',
+            'Nilai Akhlak': Number(row.nilai_akhir_akhlak.toFixed(2)),
+            'Nilai Kedisiplinan': Number(row.nilai_akhir_kedisiplinan.toFixed(2)),
+            'Nilai Kognitif': Number(row.nilai_akhir_kognitif.toFixed(2)),
+            'Nilai Akhir': Number(row.nilai_akhir_total.toFixed(2)),
+            Predikat: getPredikat(row.nilai_akhir_total, settings?.skala_penilaian),
+        }));
+
+        const worksheet = XLSX.utils.json_to_sheet(excelRows);
+        worksheet['!cols'] = [
+            { wch: 6 },  // No
+            { wch: 28 }, // Nama Santri
+            { wch: 16 }, // NIS
+            { wch: 20 }, // Halaqah
+            { wch: 14 }, // Nilai Akhlak
+            { wch: 18 }, // Nilai Kedisiplinan
+            { wch: 14 }, // Nilai Kognitif
+            { wch: 14 }, // Nilai Akhir
+            { wch: 10 }, // Predikat
         ];
 
-        const rows = sortedData.map((row, index) => [
-            index + 1,
-            `"${row.student_name}"`,
-            `"${row.nis}"`,
-            `"${row.halaqah_name || '-'}"`,
-            formatScore(row.nilai_akhir_akhlak),
-            formatScore(row.nilai_akhir_kedisiplinan),
-            formatScore(row.nilai_akhir_kognitif),
-            formatScore(row.nilai_akhir_total),
-            getPredikat(row.nilai_akhir_total, settings?.skala_penilaian)
-        ]);
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, worksheet, 'Leger Nilai');
 
-        const csvContent = [
-            headers.join(","),
-            ...rows.map(r => r.join(","))
-        ].join("\n");
-
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.setAttribute("href", url);
-        link.setAttribute("download", `Leger_Nilai_${semesterData?.academic_year?.tahun_ajaran}_${semesterData?.nama}.csv`);
-        link.style.visibility = 'hidden';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+        const safeTahun = (semesterData?.academic_year?.tahun_ajaran || 'tahun').replace(/[\\/:*?"<>|]+/g, '-');
+        const safeSemester = (semesterData?.nama || 'semester').replace(/[\\/:*?"<>|]+/g, '-');
+        XLSX.writeFile(workbook, `Leger_Nilai_${safeTahun}_${safeSemester}.xlsx`);
     };
 
     if (!semesterData) {
@@ -372,7 +372,7 @@ export default function LegerNilai() {
                         className="gap-2 border-ink-200 hover:bg-ink-50 hover:border-ink-300"
                     >
                         <Download className="h-4 w-4" />
-                        Export CSV
+                        Export Excel (.xlsx)
                     </Button>
                 }
             />

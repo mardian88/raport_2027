@@ -16,6 +16,7 @@ import {
     GraduationCap,
     ShieldCheck,
     Sparkles,
+    FileSpreadsheet,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
@@ -107,6 +108,9 @@ export default function Layout() {
                 title: 'Penilaian Raport',
                 items: [
                     { href: '/raport/input', label: 'Input Raport', icon: FileText },
+                    ...(userRole === 'admin'
+                        ? [{ href: '/raport/kehadiran', label: 'Import Kehadiran', icon: FileSpreadsheet }]
+                        : []),
                     { href: '/raport/leger', label: 'Leger Nilai', icon: BookOpen },
                     { href: '/raport/peringkat', label: 'Peringkat', icon: Award },
                 ]

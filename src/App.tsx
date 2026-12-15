@@ -16,6 +16,7 @@ import LegerNilai from './pages/raport/LegerNilai';
 import Peringkat from './pages/raport/Peringkat';
 import RaportPrint from './pages/raport/RaportPrint';
 import RaportPrintBlank from './pages/raport/RaportPrintBlank';
+import AttendanceImport from './pages/raport/AttendanceImport';
 
 import Dashboard from './pages/dashboard/Dashboard';
 import UserManagement from './pages/users/UserManagement';
@@ -46,6 +47,7 @@ function App() {
               <Route path="/tahsin" element={<TahsinManagement />} />
               <Route path="/student-surah" element={<StudentSurahManagement />} />
               <Route path="/raport/input" element={<RaportInput />} />
+              <Route path="/raport/kehadiran" element={<AttendanceImport />} />
               <Route path="/guru/input" element={<GuruInput />} />
               <Route path="/raport/leger" element={<LegerNilai />} />
               <Route path="/raport/peringkat" element={<Peringkat />} />

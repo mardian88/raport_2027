@@ -11,6 +11,7 @@ import { useToast } from '../../components/ui/use-toast';
 import { showAlert } from '../../utils/sweetAlert';
 import * as XLSX from 'xlsx';
 import { useAuth } from '../../hooks/useAuth';
+import { exportStudentsToExcel } from '../../utils/studentExport';
 
 export default function Students() {
     const { user } = useAuth();
@@ -298,6 +299,31 @@ export default function Students() {
         });
     }, [students, filters, user?.role, assignments]);
 
+    // Semua data santri yang berhak diekspor (mengabaikan paginasi & filter kolom sementara)
+    const exportableStudents = useMemo(() => {
+        if (!students) return [];
+        if (user?.role === 'guru' || user?.role === 'pembimbing') {
+            return students.filter((s) => assignments?.includes(s.halaqah_id));
+        }
+        return students;
+    }, [students, user?.role, assignments]);
+
+    const handleExportExcel = () => {
+        if (exportableStudents.length === 0) {
+            toast({
+                variant: 'destructive',
+                title: 'Tidak Ada Data',
+                description: 'Belum ada data santri yang dapat diexport.',
+            });
+            return;
+        }
+        const total = exportStudentsToExcel(exportableStudents, halaqahList);
+        toast({
+            title: 'Export Berhasil',
+            description: `${total} data santri berhasil diexport ke file .xlsx.`,
+        });
+    };
+
     // Pagination Logic
     const totalPages = itemsPerPage === 'all' ? 1 : Math.ceil(filteredStudents.length / itemsPerPage);
     
@@ -338,16 +364,28 @@ export default function Students() {
         <div className="space-y-6">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                 <h1 className="text-2xl font-bold">Data Santri</h1>
-                {user?.role === 'admin' && (
-                    <div className="flex flex-wrap gap-2">
-                        <Button variant="outline" onClick={() => setIsImportOpen(true)} className="min-h-[44px]">
-                            <Upload className="mr-2 h-4 w-4" /> Import Massal
-                        </Button>
-                        <Button onClick={() => { setIsEditing(null); setFormData({}); setIsFormOpen(true); }} className="min-h-[44px]">
-                            <Plus className="mr-2 h-4 w-4" /> Tambah Santri
-                        </Button>
-                    </div>
-                )}
+                <div className="flex flex-wrap gap-2">
+                    <Button
+                        type="button"
+                        variant="outline"
+                        onClick={handleExportExcel}
+                        disabled={isLoading || exportableStudents.length === 0}
+                        className="min-h-[44px]"
+                    >
+                        <Download className="mr-2 h-4 w-4 text-emerald-600" />
+                        Export Excel ({exportableStudents.length})
+                    </Button>
+                    {user?.role === 'admin' && (
+                        <>
+                            <Button variant="outline" onClick={() => setIsImportOpen(true)} className="min-h-[44px]">
+                                <Upload className="mr-2 h-4 w-4" /> Import Massal
+                            </Button>
+                            <Button onClick={() => { setIsEditing(null); setFormData({}); setIsFormOpen(true); }} className="min-h-[44px]">
+                                <Plus className="mr-2 h-4 w-4" /> Tambah Santri
+                            </Button>
+                        </>
+                    )}
+                </div>
             </div>
 
             {isFormOpen && (

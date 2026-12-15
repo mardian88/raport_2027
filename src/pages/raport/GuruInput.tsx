@@ -8,16 +8,19 @@ import { Label } from '../../components/ui/label';
 import { ScoreInput } from '../../components/raport/ScoreInput';
 import { TahfidzInput } from '../../components/raport/TahfidzInput';
 import {
+    calculateAttendanceScore,
     calculateAverage,
+    calculateFinalScore,
     calculateKognitifScore,
     calculateTahfidzAverage,
     getKognitifBreakdown,
+    getPredikat,
     filterKedisiplinanByShift,
     resolveActiveTahsinItems,
     resolveHalaqahKognitifConfig,
     formatScore,
 } from '../../utils/grading';
-import { Save, Clock, RotateCcw } from 'lucide-react';
+import { Save, Clock, RotateCcw, Lock } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../components/ui/use-toast';
 import { useSearchParams } from 'react-router-dom';
@@ -755,9 +758,26 @@ export default function GuruInput() {
         );
     }
 
+    const shiftToCheck = currentHalaqah?.shift || selectedStudent?.shift;
     const tahsinAvg = calculateAverage(tahsin);
     const akhlakAvg = calculateAverage(akhlak);
-    const kedisiplinanAvg = calculateAverage(kedisiplinan);
+    const cleanPembimbingKed = filterKedisiplinanByShift(kedisiplinan, shiftToCheck);
+    const kedisiplinanAvg = calculateAverage(cleanPembimbingKed);
+
+    // Data Kehadiran untuk santri & halaqah terpilih (hanya dibaca dari DB / semester; hanya Admin yang bisa edit)
+    const displayEffectiveDays =
+        existingReport?.jumlah_hari_efektif ?? activeSemester?.jumlah_hari_efektif ?? 120;
+    const displaySakit = existingReport?.sakit ?? 0;
+    const displayIzin = existingReport?.izin ?? 0;
+    const displayAlpa = existingReport?.alpa ?? 0;
+    const calculatedAttendanceScore = calculateAttendanceScore(
+        displayEffectiveDays,
+        displaySakit,
+        displayIzin,
+        displayAlpa
+    );
+    const displayAttendanceScore =
+        existingReport?.kedisiplinan?.['Kehadiran'] ?? calculatedAttendanceScore;
 
     const previewTahfidz = isTahfidz ? tahfidzScore : existingTahfidzAvg;
     const previewTahsin = isTahsin ? tahsinAvg : (existingReport?.kognitif?.Tahsin ? calculateAverage(existingReport.kognitif.Tahsin) : 0);
@@ -772,6 +792,34 @@ export default function GuruInput() {
         },
         kognitifConfig
     );
+
+    const existingAkhlakAvg =
+        existingReport && Object.keys(existingReport.akhlak || {}).length > 0
+            ? calculateAverage(existingReport.akhlak)
+            : (existingReport?.nilai_akhir_akhlak || 0);
+    const cleanExistingKed = filterKedisiplinanByShift(existingReport?.kedisiplinan || {}, shiftToCheck);
+    const existingKedAvg =
+        existingReport && Object.keys(cleanExistingKed).length > 0
+            ? calculateAverage(cleanExistingKed)
+            : (existingReport?.nilai_akhir_kedisiplinan || 0);
+
+    const previewAkhlakAvg = isPembimbing ? akhlakAvg : existingAkhlakAvg;
+    const previewKedisiplinanAvg = isPembimbing ? kedisiplinanAvg : existingKedAvg;
+    const previewFinalScore = calculateFinalScore(
+        previewAkhlakAvg,
+        previewKedisiplinanAvg,
+        kognitifBreakdown.average,
+        settings
+            ? {
+                  bobot_akhlak: settings.bobot_akhlak,
+                  bobot_kedisiplinan: settings.bobot_kedisiplinan,
+                  bobot_kognitif: settings.bobot_kognitif,
+              }
+            : null
+    );
+    const previewPredikat = settings
+        ? getPredikat(previewFinalScore, settings.skala_penilaian)
+        : getPredikat(previewFinalScore);
 
 
 
@@ -1005,27 +1053,135 @@ export default function GuruInput() {
                         </div>
                     )}
 
-                    {kognitifBreakdown.parts.length > 0 && (
-                        <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-4 py-3 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
-                            <span>
-                                <strong className="text-emerald-800">Rumus Kognitif Aktif:</strong>{' '}
-                                ({kognitifBreakdown.parts.map(p => `${p.label} ${formatScore(p.value)}`).join(' + ')}) ÷ {kognitifBreakdown.parts.length}
-                            </span>
-                            <span className="font-bold text-sm text-emerald-700">
-                                = {formatScore(kognitifBreakdown.average)}
-                            </span>
-                        </div>
-                    )}
+                    {/* BLOK KEHADIRAN (TERKUNCI - HANYA ADMIN YANG BISA EDIT) */}
+                    <Card>
+                        <CardHeader>
+                            <CardTitle className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="flex items-center gap-2">
+                                    Kehadiran
+                                    <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
+                                        <Lock className="h-3 w-3" />
+                                        Terkunci (Khusus Admin)
+                                    </span>
+                                </span>
+                                <span className="text-sm font-semibold text-blue-600">
+                                    Skor Kehadiran: {displayAttendanceScore}
+                                </span>
+                            </CardTitle>
+                        </CardHeader>
+                        <CardContent className="space-y-4">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div className="space-y-2">
+                                    <Label>Jumlah Hari Efektif</Label>
+                                    <input
+                                        type="number"
+                                        value={displayEffectiveDays}
+                                        disabled
+                                        readOnly
+                                        tabIndex={-1}
+                                        aria-readonly="true"
+                                        className="w-full rounded-md border border-slate-200 bg-slate-100 px-3 py-2 text-sm text-slate-700 cursor-not-allowed"
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <Label>Sakit</Label>
+                                    <input
+                                        type="number"
+                                        value={displaySakit}
+                                        disabled
+                                        readOnly
+                                        tabIndex={-1}
+                                        aria-readonly="true"
+                                        className="w-full rounded-md border border-slate-200 bg-slate-100 px-3 py-2 text-sm text-slate-700 cursor-not-allowed"
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <Label>Izin</Label>
+                                    <input
+                                        type="number"
+                                        value={displayIzin}
+                                        disabled
+                                        readOnly
+                                        tabIndex={-1}
+                                        aria-readonly="true"
+                                        className="w-full rounded-md border border-slate-200 bg-slate-100 px-3 py-2 text-sm text-slate-700 cursor-not-allowed"
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <Label>Alpa / Tanpa Keterangan</Label>
+                                    <input
+                                        type="number"
+                                        value={displayAlpa}
+                                        disabled
+                                        readOnly
+                                        tabIndex={-1}
+                                        aria-readonly="true"
+                                        className="w-full rounded-md border border-slate-200 bg-slate-100 px-3 py-2 text-sm text-slate-700 cursor-not-allowed"
+                                    />
+                                </div>
+                            </div>
+                            <p className="text-xs text-slate-500">
+                                * Nilai Kedisiplinan &quot;Kehadiran&quot; otomatis dihitung berdasarkan data ini. Data kehadiran hanya dapat diisi atau diubah oleh Admin.
+                            </p>
+                        </CardContent>
+                    </Card>
 
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                        <span className="text-xs text-slate-500">
-                            Auto-save draft aktif · Nilai tersimpan otomatis di browser dan bisa dilanjutkan kapan saja.
-                        </span>
-                        <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
-                            <Save className="mr-2 h-4 w-4" />
-                            {saveMutation.isPending ? 'Menyimpan...' : 'Simpan Nilai'}
-                        </Button>
-                    </div>
+                    {/* RINGKASAN NILAI AKHIR */}
+                    <Card className="bg-blue-50 border-blue-200">
+                        <CardHeader>
+                            <CardTitle>Ringkasan Nilai Akhir</CardTitle>
+                        </CardHeader>
+                        <CardContent className="space-y-4">
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
+                                <div>
+                                    <p className="text-sm text-gray-500">
+                                        Akhlak ({settings?.bobot_akhlak ?? 30}%)
+                                    </p>
+                                    <p className="text-xl font-bold">{formatScore(previewAkhlakAvg)}</p>
+                                </div>
+                                <div>
+                                    <p className="text-sm text-gray-500">
+                                        Kedisiplinan ({settings?.bobot_kedisiplinan ?? 30}%)
+                                    </p>
+                                    <p className="text-xl font-bold">{formatScore(previewKedisiplinanAvg)}</p>
+                                </div>
+                                <div>
+                                    <p className="text-sm text-gray-500">
+                                        Kognitif ({settings?.bobot_kognitif ?? 40}%)
+                                    </p>
+                                    <p className="text-xl font-bold">{formatScore(kognitifBreakdown.average)}</p>
+                                </div>
+                                <div>
+                                    <p className="text-sm text-gray-500">Total / Predikat</p>
+                                    <p className="text-2xl font-bold text-blue-700">
+                                        {formatScore(previewFinalScore)} / {previewPredikat}
+                                    </p>
+                                </div>
+                            </div>
+
+                            {kognitifBreakdown.parts.length > 0 && (
+                                <div className="rounded-lg border border-emerald-200 bg-white/80 px-4 py-3 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                                    <span>
+                                        <strong className="text-emerald-800">Rumus Kognitif Aktif:</strong>{' '}
+                                        ({kognitifBreakdown.parts.map(p => `${p.label} ${formatScore(p.value)}`).join(' + ')}) ÷ {kognitifBreakdown.parts.length}
+                                    </span>
+                                    <span className="font-bold text-sm text-emerald-700">
+                                        = {formatScore(kognitifBreakdown.average)}
+                                    </span>
+                                </div>
+                            )}
+
+                            <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+                                <span className="text-xs text-slate-500">
+                                    Auto-save draft aktif · Nilai tersimpan otomatis di browser dan bisa dilanjutkan kapan saja.
+                                </span>
+                                <Button size="lg" onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
+                                    <Save className="mr-2 h-4 w-4" />
+                                    {saveMutation.isPending ? 'Menyimpan...' : 'Simpan Nilai'}
+                                </Button>
+                            </div>
+                        </CardContent>
+                    </Card>
                 </div>
             )}
         </div>
