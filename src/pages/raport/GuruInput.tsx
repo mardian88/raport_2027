@@ -246,7 +246,7 @@ export default function GuruInput() {
         'Adab Terhadap Lingkungan': 85
     };
 
-    // Helper function to create kedisiplinan based on shift (no Kehadiran/Ketepatan Waktu for teachers)
+    // Helper function to create kedisiplinan based on shift (no Kehadiran for teachers)
     const createKedisiplinan = (shift?: 'Siang' | 'Sore' | 'Malam' | 'Malam' | null): Record<string, number> => {
         const base: Record<string, number> = {
             'Tilawah & Hafalan Mandiri': 85,
@@ -262,7 +262,7 @@ export default function GuruInput() {
         return base;
     };
 
-    // Note: Kehadiran & Ketepatan Waktu are loaded from DB but hidden from Teacher input to prevent overwrite of Admin data
+    // Note: Kehadiran is loaded from DB but shown read-only to prevent overwrite of Admin data
     const [akhlak, setAkhlak] = useState<Record<string, number>>(defaultAkhlak);
     const [kedisiplinan, setKedisiplinan] = useState<Record<string, number>>({});
 
@@ -357,7 +357,6 @@ export default function GuruInput() {
 
                 const normalizedSavedKed = filterKedisiplinanByShift(existingReport.kedisiplinan || {}, shiftToCheck);
                 baseKedisiplinan['Kehadiran'] = normalizedSavedKed['Kehadiran'] ?? 100;
-                baseKedisiplinan['Ketepatan Waktu'] = normalizedSavedKed['Ketepatan Waktu'] ?? 100;
                 Object.keys(normalizedSavedKed).forEach(k => {
                     if (k in baseKedisiplinan) {
                         baseKedisiplinan[k] = normalizedSavedKed[k];
@@ -406,7 +405,6 @@ export default function GuruInput() {
                         if (data.kedisiplinan) {
                             const normalizedDraftKed = filterKedisiplinanByShift(data.kedisiplinan, shiftToCheck);
                             if (normalizedDraftKed['Kehadiran'] !== undefined) baseKedisiplinan['Kehadiran'] = normalizedDraftKed['Kehadiran'];
-                            if (normalizedDraftKed['Ketepatan Waktu'] !== undefined) baseKedisiplinan['Ketepatan Waktu'] = normalizedDraftKed['Ketepatan Waktu'];
                             Object.keys(normalizedDraftKed).forEach(k => {
                                 if (k in baseKedisiplinan) baseKedisiplinan[k] = normalizedDraftKed[k];
                             });
@@ -1039,7 +1037,7 @@ export default function GuruInput() {
                                 </CardHeader>
                                 <CardContent className="space-y-4">
                                     {Object.entries(kedisiplinan)
-                                        .filter(([key]) => key !== 'Kehadiran' && key !== 'Ketepatan Waktu') // Hide Kehadiran & Ketepatan Waktu from Teachers
+                                        .filter(([key]) => key !== 'Kehadiran' && key !== 'Ketepatan Waktu') // Hide Kehadiran (handled in locked block) and legacy Ketepatan Waktu
                                         .map(([key, val]) => (
                                             <ScoreInput
                                                 key={key}

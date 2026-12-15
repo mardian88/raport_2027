@@ -197,7 +197,8 @@ export const calculateAttendanceScore = (
 
 /**
  * Normalisasi item kedisiplinan sesuai shift halaqah/santri.
- * Shift Siang tidak menilai Shalat Berjamaah (termasuk typo lama "Sholat Berjamaah").
+ * - Shift Siang tidak menilai Shalat Berjamaah (termasuk typo lama "Sholat Berjamaah").
+ * - Item lama "Ketepatan Waktu" disaring keluar agar rata-rata Kedisiplinan selalu menyesuaikan item aktif.
  */
 export const filterKedisiplinanByShift = (
     scores: Record<string, number>,
@@ -205,6 +206,9 @@ export const filterKedisiplinanByShift = (
 ): Record<string, number> => {
     const result: Record<string, number> = {};
     for (const [k, v] of Object.entries(scores || {})) {
+        if (k === 'Ketepatan Waktu') {
+            continue;
+        }
         if (k === 'Sholat Berjamaah') {
             if (shift !== 'Siang') {
                 result['Shalat Berjamaah'] = v;
@@ -219,9 +223,6 @@ export const filterKedisiplinanByShift = (
             continue;
         }
         result[k] = v;
-    }
-    if (result['Kehadiran'] !== undefined && result['Ketepatan Waktu'] === undefined) {
-        result['Ketepatan Waktu'] = result['Kehadiran'];
     }
     return result;
 };

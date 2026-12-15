@@ -38,7 +38,6 @@ const defaultAkhlak: Record<string, number> = {
 const createKedisiplinan = (shift?: 'Siang' | 'Sore' | 'Malam' | 'Malam' | null): Record<string, number> => {
     const base: Record<string, number> = {
         "Kehadiran": 100, // Default 100, will be calculated based on attendance
-        "Ketepatan Waktu": 100, // Manual input, default 100
         "Tilawah & Hafalan Mandiri": 85,
         "Kebersihan": 85,
         "Kerapian": 85
