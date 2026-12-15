@@ -97,7 +97,7 @@ export default function GuruDashboard() {
                         </div>
                         <div className="flex-1 space-y-2">
                             <h3 className="font-display font-semibold text-base text-slate-900">
-                                Tinjau Leger Nilai & Peringkat
+                                Tinjau Leger Nilai
                             </h3>
                             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                                 Periksa rekapitulasi nilai akhir seluruh santri di halaqah Anda untuk memastikan tidak ada kolom nilai yang tertinggal sebelum masa cetak raport.

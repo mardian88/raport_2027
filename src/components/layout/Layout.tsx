@@ -12,7 +12,6 @@ import {
     BookOpen,
     Menu,
     X,
-    Award,
     GraduationCap,
     ShieldCheck,
     Sparkles,
@@ -84,7 +83,6 @@ export default function Layout() {
                     items: [
                         { href: '/guru/input', label: 'Input Nilai', icon: FileText },
                         { href: '/raport/leger', label: 'Leger Nilai', icon: BookOpen },
-                        { href: '/raport/peringkat', label: 'Peringkat', icon: Award },
                     ]
                 },
                 {
@@ -112,7 +110,6 @@ export default function Layout() {
                         ? [{ href: '/raport/kehadiran', label: 'Import Kehadiran', icon: FileSpreadsheet }]
                         : []),
                     { href: '/raport/leger', label: 'Leger Nilai', icon: BookOpen },
-                    { href: '/raport/peringkat', label: 'Peringkat', icon: Award },
                 ]
             },
             {

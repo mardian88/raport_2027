@@ -6,7 +6,6 @@ import {
     Users,
     FileText,
     BookOpen,
-    Award,
     Calendar,
     ArrowRight,
     TrendingUp,
@@ -64,7 +63,7 @@ export default function Dashboard() {
         return (
             <div className="space-y-6 animate-pulse">
                 <div className="h-28 rounded-2xl bg-slate-200/80" />
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     {[1, 2, 3, 4].map((i) => (
                         <div key={i} className="h-28 rounded-xl bg-slate-200/70" />
                     ))}
@@ -108,16 +107,6 @@ export default function Dashboard() {
             textColor: 'text-amber-700',
             bgColor: 'bg-amber-50',
             borderColor: 'border-amber-200',
-        },
-        {
-            title: 'Peringkat & Prestasi',
-            desc: 'Pantau santri berprestasi tertinggi per halaqah',
-            href: '/raport/peringkat',
-            icon: Award,
-            color: 'from-purple-600 to-pink-600',
-            textColor: 'text-purple-700',
-            bgColor: 'bg-purple-50',
-            borderColor: 'border-purple-200',
         },
     ];
 
@@ -237,7 +226,7 @@ export default function Dashboard() {
                     </h2>
                 </div>
 
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     {quickActions.map((action) => {
                         const Icon = action.icon;
                         return (
